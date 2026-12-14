@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_NAME="$(basename "$0")"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
+MAGENTO_ROOT="${PROJECT_ROOT}/src"
+TEMP_FILE=""
+
+# shellcheck source=../lib/env.sh
+. "${SCRIPT_DIR}/../lib/env.sh"
+load_env download-media
+
+usage() {
+    printf 'Usage: %s URL\n\n' "$SCRIPT_NAME"
+    printf 'Download one image from the /media/ URL of a store into src/pub/media and the container.\n\n'
+    printf 'For sites behind basic auth, run bin/env-local download-media and set:\n'
+    printf '  DOWNLOAD_MEDIA_BASIC_AUTH_USERNAME\n'
+    printf '  DOWNLOAD_MEDIA_BASIC_AUTH_PASSWORD\n'
+}
+
+fail() {
+    printf 'Error: %s\n' "$1" >&2
+    exit 1
+}
+
+require_command() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+        fail "Required command not found: $1"
+    fi
+}
+
+cleanup() {
+    if [[ -n "$TEMP_FILE" && -f "$TEMP_FILE" ]]; then
+        rm -f "$TEMP_FILE"
+    fi
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    usage
+    exit 0
+fi
+
+[[ $# -eq 1 ]] || {
+    usage >&2
+    exit 1
+}
+
+URL="$1"
+case "$URL" in
+    http://*|https://*)
+        ;;
+    *)
+        fail "URL must use HTTP or HTTPS"
+        ;;
+esac
+
+URL_WITHOUT_FRAGMENT="${URL%%#*}"
+URL_PATH="${URL_WITHOUT_FRAGMENT%%\?*}"
+case "$URL_PATH" in
+    */media/*)
+        MEDIA_PATH="${URL_PATH#*/media/}"
+        ;;
+    *)
+        fail "URL path must contain /media/"
+        ;;
+esac
+
+MEDIA_PATH="${MEDIA_PATH#/}"
+[[ "$MEDIA_PATH" != *\\* ]] || fail "URL contains an invalid media path"
+[[ ! "$MEDIA_PATH" =~ %([^0-9A-Fa-f]|.[^0-9A-Fa-f]|.?$|00) ]] || fail "URL contains an invalid percent-encoding"
+printf -v MEDIA_PATH '%b' "${MEDIA_PATH//%/\\x}"
+[[ -n "$MEDIA_PATH" ]] || fail "URL does not contain a media file path"
+[[ ! "$MEDIA_PATH" =~ [[:cntrl:]] ]] || fail "URL contains an invalid media path"
+
+IFS='/' read -r -a PATH_SEGMENTS <<< "$MEDIA_PATH"
+for SEGMENT in "${PATH_SEGMENTS[@]}"; do
+    case "$SEGMENT" in
+        ''|.|..|*\\*)
+            fail "URL contains an invalid media path"
+            ;;
+    esac
+done
+
+require_command curl
+require_command file
+
+CURL_OPTIONS=(--fail --location --silent --show-error)
+if [[ -n "${DOWNLOAD_MEDIA_BASIC_AUTH_USERNAME:-}" || -n "${DOWNLOAD_MEDIA_BASIC_AUTH_PASSWORD:-}" ]]; then
+    [[ -n "${DOWNLOAD_MEDIA_BASIC_AUTH_USERNAME:-}" && -n "${DOWNLOAD_MEDIA_BASIC_AUTH_PASSWORD:-}" ]] \
+        || fail "Both DOWNLOAD_MEDIA_BASIC_AUTH_USERNAME and DOWNLOAD_MEDIA_BASIC_AUTH_PASSWORD are required"
+    CURL_OPTIONS+=(--user "${DOWNLOAD_MEDIA_BASIC_AUTH_USERNAME}:${DOWNLOAD_MEDIA_BASIC_AUTH_PASSWORD}")
+fi
+
+RELATIVE_TARGET="pub/media/${MEDIA_PATH}"
+HOST_TARGET="${MAGENTO_ROOT}/${RELATIVE_TARGET}"
+HOST_DIRECTORY="$(dirname "$HOST_TARGET")"
+CONTAINER_DIRECTORY="$(dirname "$RELATIVE_TARGET")"
+
+mkdir -p "$HOST_DIRECTORY"
+TEMP_FILE="$(mktemp "${HOST_TARGET}.tmp.XXXXXX")"
+trap cleanup EXIT
+
+curl "${CURL_OPTIONS[@]}" --output "$TEMP_FILE" "$URL"
+MIME_TYPE="$(file --brief --mime-type "$TEMP_FILE")"
+case "$MIME_TYPE" in
+    image/*)
+        ;;
+    *)
+        fail "Downloaded content is not an image: $MIME_TYPE"
+        ;;
+esac
+
+mv "$TEMP_FILE" "$HOST_TARGET"
+TEMP_FILE=""
+chmod 0644 "$HOST_TARGET"
+
+cd "$PROJECT_ROOT"
+bin/clinotty mkdir -p "$CONTAINER_DIRECTORY"
+bin/copytocontainer "$RELATIVE_TARGET"
+
+printf 'Downloaded: %s\n' "$HOST_TARGET"
+printf 'Copied to container: /var/www/html/%s\n' "$RELATIVE_TARGET"

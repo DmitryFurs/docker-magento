@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+if ! bin/cliq ls vendor/bin/ece-tools; then
+    echo "The ece-tools package is not installed. Please ensure you are using Adobe Commerce Cloud before running this command." >&2
+    exit 1
+fi
+bin/cli vendor/bin/ece-tools "$@"

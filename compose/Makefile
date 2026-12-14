@@ -43,7 +43,9 @@ help:
 	@echo "$(call format,docker-start,'Start the Docker application (either Orbstack or Docker Desktop).')"
 	@echo "$(call format,docker-stats,'Display status for CPU$(comma) memory usage$(comma) and memory limit of currently-running Docker containers.')"
 	@echo "$(call format,download,'Download & extract specific Magento version to the src directory.')"
+	@echo "$(call format,download-media,'Download one image from a store media URL.')"
 	@echo "$(call format,ece-patches,'Run the Cloud Patches CLI.')"
+	@echo "$(call format,ece-tools,'Run the ece-tools CLI of Adobe Commerce Cloud.')"
 	@echo "$(call format,env-local,'List or scaffold local env overrides in env/local/$(comma) which survive bin/update.')"
 	@echo "$(call format,fixowns,'This will fix filesystem ownerships within the container.')"
 	@echo "$(call format,fixperms,'This will fix filesystem permissions within the container.')"
@@ -169,6 +171,12 @@ docker-stats:
 	
 download:
 	@./bin/download $(call args)
+
+download-media:
+	@./bin/download-media $(call args)
+
+ece-tools:
+	@./bin/ece-tools $(call args)
 
 env-local:
 	@./bin/env-local $(call args)

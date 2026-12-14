@@ -389,7 +389,9 @@ bin/detect-versions
 - `bin/docker-start`: Start the Docker application (either Orbstack or Docker Desktop)
 - `bin/docker-stats`: Display container name and container ID, status for CPU, memory usage(in MiB and %), and memory limit of currently-running Docker containers.
 - `bin/download`: Download a specific Magento/Mage-OS version from Composer to the container, with optional arguments of the type ("mageos" [default], "community", or "enterprise") and version ([default] is defined in `bin/download`). Ex. `bin/download` (Mage-OS 3.0.0) or `bin/download community 2.4.9`
-- `bin/ece-patches`: Run the Cloud Patches CLI. Ex: `bin/ece-tools apply`
+- `bin/download-media`: Download one image from a store's `/media/` URL into `src/pub/media` and the container. For sites behind basic auth, run `bin/env-local download-media` and set `DOWNLOAD_MEDIA_BASIC_AUTH_USERNAME` and `DOWNLOAD_MEDIA_BASIC_AUTH_PASSWORD`. Ex. `bin/download-media https://magento.test/media/logo/default/logo.png`
+- `bin/ece-patches`: Run the Cloud Patches CLI. Ex: `bin/ece-patches apply`
+- `bin/ece-tools`: Run the ece-tools CLI of Adobe Commerce Cloud. Ex. `bin/ece-tools list`
 - `bin/env-local`: List the local env overrides in `env/local/`, or scaffold new ones seeded with the shipped defaults commented out. These survive `bin/update`. Ex. `bin/env-local` or `bin/env-local db magento`
 - `bin/fixowns`: This will fix filesystem ownerships within the container.
 - `bin/fixperms`: This will fix filesystem permissions within the container.

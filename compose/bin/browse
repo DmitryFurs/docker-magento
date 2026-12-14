@@ -1,8 +1,91 @@
 #!/usr/bin/env bash
-set -o errexit
+set -euo pipefail
 
-# shellcheck source=../lib/env.sh
-. "$(dirname "$0")/../lib/env.sh"
-load_env magento
+cd "$(dirname "$0")/.."
 
-open "https://${MAGENTO_DOMAIN}/"
+# shellcheck source=../lib/domain.sh
+. lib/domain.sh
+
+usage() {
+  cat <<'USAGE'
+Usage: bin/browse [domain] [path]
+
+Opens the store in your browser. If the store has several domains, it asks
+which one to open, unless you pass one of them.
+
+Examples:
+  bin/browse
+  bin/browse admin
+  bin/browse shop.magento.test
+  bin/browse shop.magento.test women.html
+USAGE
+}
+
+die() {
+  echo "Error: $1" >&2
+  exit 1
+}
+
+url_domain() {
+  local domain="${1#*://}"
+  printf '%s' "${domain%%[/:]*}"
+}
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  -*) usage >&2; exit 1 ;;
+esac
+
+[ $# -le 2 ] || { usage >&2; exit 1; }
+
+STORED_URLS="$(base_urls)" || die "Could not read the base URLs. Is the store running?"
+
+URLS=()
+while read -r url; do
+  URLS+=("$url")
+done <<< "$STORED_URLS"
+
+SELECTED=""
+if [ $# -gt 0 ]; then
+  for url in "${URLS[@]}"; do
+    if [ "$(url_domain "$url")" = "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" ]; then
+      SELECTED="$url"
+      shift
+      break
+    fi
+  done
+fi
+
+if [ $# -gt 1 ]; then
+  echo "Error: $1 is not a domain of this store. Its base URLs are:" >&2
+  printf '  %s\n' "${URLS[@]}" >&2
+  exit 1
+fi
+
+if [ -z "$SELECTED" ] && [ ${#URLS[@]} -eq 1 ]; then
+  SELECTED="${URLS[0]}"
+fi
+
+if [ -z "$SELECTED" ]; then
+  for index in "${!URLS[@]}"; do
+    printf '  %d) %s\n' "$((index + 1))" "${URLS[$index]}" >&2
+  done
+  [ -t 0 ] || die "The store has several domains. Pass one of them, ex. bin/browse $(url_domain "${URLS[0]}")"
+  while [ -z "$SELECTED" ]; do
+    read -r -p "Which one do you want to open? [1] " choice || exit 1
+    choice="${choice:-1}"
+    if [[ "$choice" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$choice" -le ${#URLS[@]} ]; then
+      SELECTED="${URLS[$((choice - 1))]}"
+    fi
+  done
+fi
+
+path="${1:-}"
+SELECTED="${SELECTED%/}/${path#/}"
+
+echo "Opening $SELECTED"
+if command -v open >/dev/null 2>&1; then
+  open "$SELECTED"
+elif command -v xdg-open >/dev/null 2>&1; then
+  xdg-open "$SELECTED"
+fi

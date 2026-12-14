@@ -324,7 +324,7 @@ bin/env-local db magento  # scaffold overrides, seeded with the defaults comment
 Both layers load everywhere:
 
 - **Containers** — every `env_file:` in `compose.yaml` and `compose.dev.yaml` lists `env/<name>.env` followed by an optional `env/local/<name>.env`. Later files win, and a missing override file is fine.
-- **Host scripts** — `bin/mysql`, `bin/setup`, `bin/setup-install`, `bin/browse` and the rest call `load_env <name>` from `lib/env.sh`, which sources the default and then the override.
+- **Host scripts** — `bin/mysql`, `bin/setup`, `bin/setup-install` and the rest call `load_env <name>` from `lib/env.sh`, which sources the default and then the override.
 
 Variables already exported in your shell do **not** win — the files are the source of truth, so a stray `MYSQL_PASSWORD` in your environment can never silently change what `bin/mysql` connects with. (`bin/check-update` is the one exception, and documents its own `DOCKER_MAGENTO_*` precedence.)
 
@@ -370,6 +370,7 @@ bin/detect-versions
 - `bin/analyse`: Run `phpstan analyse` within the container to statically analyse code, passing in directory to analyse. Ex. `bin/analyse app/code`
 - `bin/bash`: Drop into the bash prompt of your Docker container. The `phpfpm` container should be mainly used to access the filesystem within Docker.
 - `bin/blackfire`: Disable or enable Blackfire. Accepts argument `disable`, `enable`, or `status`. Ex. `bin/blackfire enable`
+- `bin/browse`: Open the store in your browser, optionally at a path. Asks which domain to open if the store has several. Ex. `bin/browse`, `bin/browse admin` or `bin/browse shop.magento.test`
 - `bin/cache-clean`: Access the [cache-clean](https://github.com/mage2tv/magento-cache-clean) CLI. Note the watcher is automatically started at startup in `bin/start`. Ex. `bin/cache-clean config full_page`
 - `bin/check-dependencies`: Provides helpful recommendations for dependencies tailored to the chosen Magento version. Reads from `compose/lib/versions.tsv` for currently-supported versions so it stays in sync with `bin/detect-versions`.
 - `bin/check-update`: Check whether a newer version of `docker-magento` is available, by comparing the `## Version` comment in your `compose.yaml` against the configured repo/branch. Run with `--check` for the cached, non-blocking variant used as a pre-flight in `bin/start`, or `--exit-code` to exit `1` when an update is available. Configured via `env/docker-magento.env`, overridable in `env/local/docker-magento.env`.
@@ -440,7 +441,7 @@ bin/detect-versions
 - `bin/setup`: Run the Magento setup process to install Magento from the source code, with optional domain name. Defaults to `magento.test`. Stops if `src/` already contains a project, because it replaces that folder; add `--force` to reinstall from scratch. Ex. `bin/setup magento.test`
 - `bin/setup-composer-auth`: Setup authentication credentials for Composer.
 - `bin/setup-domain`: Setup Magento domain name. Ex: `bin/setup-domain magento.test`
-- `bin/setup-domain-config`: Set the secure and unsecure base URLs, without changing `/etc/hosts` or the SSL certificate. Useful after a database import. Defaults to `MAGENTO_DOMAIN` from the env files. Ex. `bin/setup-domain-config magento.test`
+- `bin/setup-domain-config`: Set the secure and unsecure base URLs, without changing `/etc/hosts` or the SSL certificate. Useful after a database import. Ex. `bin/setup-domain-config magento.test`
 - `bin/setup-elasticsearch`: Point Magento to the Elasticsearch container and lock the settings for this environment. Uses the `elasticsearch8` or `elasticsearch7` engine, depending on the enabled Magento module.
 - `bin/setup-grunt`: Install and configure Grunt JavaScript task runner to compile .less files
 - `bin/setup-install`: Automates the installation process for a Magento instance.

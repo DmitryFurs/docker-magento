@@ -22,6 +22,7 @@ help:
 	@echo "$(call format,analyse,'Run \`phpstan analyse\` within the container to statically analyse code$(comma) passing in directory to analyse.')"
 	@echo "$(call format,bash,'Drop into the bash prompt of your Docker container.')"
 	@echo "$(call format,blackfire,'Disable or enable Blackfire. Accepts argument \`disable\`$(comma) \`enable\`$(comma) or \`status\`.')"
+	@echo "$(call format,browse,'Open the store in your browser.')"
 	@echo "$(call format,cache-clean,'Access the cache-clean CLI.')"
 	@echo "$(call format,check-dependencies,'Provides helpful recommendations for dependencies.')"
 	@echo "$(call format,check-update,'Checks whether a newer version of docker-magento is available.')"
@@ -122,6 +123,9 @@ analyse:
 
 bash:
 	@./usr/bin/env bash
+
+browse:
+	@./bin/browse $(call args)
 
 cache-clean:
 	@./bin/cache-clean $(call args)

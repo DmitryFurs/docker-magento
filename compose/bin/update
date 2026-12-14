@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
+
 set -euo pipefail
 
-REPO="DmitryFurs/docker-magento"
-BRANCH="custom"
+cd "$(dirname "$0")/.."
+
+version() {
+  [ -f compose.yaml ] || return 0
+  sed -n 's/^## Version \([0-9][0-9.]*\).*/\1/p' compose.yaml | head -1
+}
+
+IFS=$'\t' read -r REPO BRANCH < <(bin/check-update --config)
+
+PREVIOUS_VERSION="$(version)"
 TMPDIR=$(mktemp -d)
 
 trap 'rm -rf "$TMPDIR"' EXIT
@@ -32,15 +41,29 @@ for file in env/*.env; do
   echo "Moved $file to env/local/$name so it survives future updates"
 done
 
-rsync -a --delete --include='.gitignore' \
+rsync -a --include='.gitignore' \
       --exclude='.*' \
-      --exclude='src' \
-      --exclude='dumps' \
-      --exclude='images' \
-      --exclude='ticket' \
-      --exclude='/env/local' \
+      --exclude='/images' \
       --exclude='/compose.override.yaml' \
       "$TMPDIR/repo/compose/" ./
 
-echo "docker-magento has been updated from $REPO@$BRANCH"
+# Remove files that are no longer shipped, but only inside shipped folders, so
+# everything else in the project root is left alone.
+for dir in bin env lib mcp template; do
+  [ -d "$TMPDIR/repo/compose/$dir" ] || continue
+  rsync -a --delete --exclude='.*' --exclude='/local' "$TMPDIR/repo/compose/$dir/" "./$dir/"
+done
+
+CURRENT_VERSION="$(version)"
+
+# Drop the cached remote version so bin/start re-checks instead of reporting
+# the update we just applied.
+rm -f .docker-magento-update-check
+
+if [ -n "$CURRENT_VERSION" ] && [ "$CURRENT_VERSION" != "$PREVIOUS_VERSION" ]; then
+  echo "docker-magento has been updated ${PREVIOUS_VERSION:-unknown} → $CURRENT_VERSION from $REPO@$BRANCH"
+else
+  echo "docker-magento has been updated from $REPO@$BRANCH (version ${CURRENT_VERSION:-unknown})"
+fi
+
 echo "Run bin/restart to apply the updates"

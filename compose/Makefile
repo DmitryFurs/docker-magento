@@ -24,6 +24,7 @@ help:
 	@echo "$(call format,blackfire,'Disable or enable Blackfire. Accepts argument \`disable\`$(comma) \`enable\`$(comma) or \`status\`.')"
 	@echo "$(call format,cache-clean,'Access the cache-clean CLI.')"
 	@echo "$(call format,check-dependencies,'Provides helpful recommendations for dependencies.')"
+	@echo "$(call format,check-update,'Checks whether a newer version of docker-magento is available.')"
 	@echo "$(call format,cli,'Run any CLI command without going into the bash prompt.')"
 	@echo "$(call format,clinotty,'Run any CLI command with no TTY.')"
 	@echo "$(call format,cliq,'Run any CLI command but pipe all output to /dev/null.')"
@@ -113,6 +114,9 @@ cache-clean:
 	
 check-dependencies:
 	@./bin/check-dependencies
+
+check-update:
+	@./bin/check-update $(call args)
 
 cli:
 	@./bin/cli $(call args)

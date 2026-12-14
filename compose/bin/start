@@ -9,6 +9,9 @@ MEM=$(docker info 2> >(grep -v 'DOCKER_INSECURE_NO_IPTABLES_RAW' >&2) | grep "To
 # from the installed Magento/Mage-OS version. Never blocks startup.
 bin/detect-versions --check || true
 
+# Cached, non-blocking notice when a newer docker-magento is available.
+bin/check-update --check || true
+
 if [ "$1" == "--no-dev" ]; then
   bin/docker-compose --no-dev up -d --remove-orphans "${@:2}"
   exit $?

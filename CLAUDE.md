@@ -34,6 +34,8 @@ Docker development environment for Magento 2, based on Mark Shust's docker-magen
 
 **Environment config**: `compose/env/*.env` holds the **shipped defaults** (db.env, magento.env, phpfpm.env, opensearch.env, rabbitmq.env, etc.) and is overwritten wholesale by `bin/update` — never edit these. `compose/env/local/*.env` mirrors those filenames and holds **local overrides**; it is excluded from `bin/update` and from git. Both layers load for containers (each `env_file:` lists the default followed by an optional `env/local/` entry) and for host scripts (`load_env <name>` from `compose/lib/env.sh`). Later wins; exported shell variables do not. Use `bin/env-local` to list or scaffold overrides.
 
+**Tooling config**: `compose/env/docker-magento.env` is read by host scripts only (never mounted into a container) and holds the repo/branch `bin/update` and `bin/check-update` point at. Override it in `compose/env/local/docker-magento.env`; the older `compose/.docker-magento.env` is still read and still wins.
+
 ## Key Commands
 
 All bin scripts are in `compose/bin/`. Run from the `compose/` directory. A Makefile wraps every script (`make <command>`).
@@ -94,6 +96,15 @@ bin/debug-cli <command>      # run Magento CLI with Xdebug attached
 ```bash
 bin/mysql                    # MySQL CLI (credentials from env/db.env + env/local/db.env)
 bin/mysqldump                # database backup
+```
+
+### Updates
+`bin/update` removes files it does not ship, but only inside `bin/`, `env/`, `lib/`, `mcp/` and `template/`. Project-specific helpers go into `bin/local/`, which it never touches.
+
+```bash
+bin/check-update             # is a newer docker-magento available? (--check = cached, non-blocking)
+bin/update                   # sync from the repo/branch in env/docker-magento.env
+bin/env-local [<name>...]    # list or scaffold local env overrides in env/local/
 ```
 
 ### Composer patches

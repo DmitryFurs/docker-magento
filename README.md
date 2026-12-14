@@ -327,6 +327,12 @@ Variables already exported in your shell do **not** win — the files are the so
 
 Some env files exist only locally — `hyva.env`, for instance, holds a license key that was never part of the repo. Put those straight into `env/local/`. If `bin/update` finds one sitting in `env/`, it moves it into `env/local/` for you rather than deleting it.
 
+### Keeping project-specific helpers across updates
+
+`bin/update` removes scripts from `bin/` that `docker-magento` does not ship. Put helpers that belong to one project only into `bin/local/`, which is never touched by updates, and commit them with the project. Ex. `bin/local/my-helper`
+
+`bin/update` only cleans up inside `bin/`, `env/`, `lib/`, `mcp/` and `template/`. Other files in the project root, such as `compose.versions.yaml`, are kept.
+
 ### Auto-detected service image versions
 
 When you install Magento or Mage-OS via `bin/download` (or directly through the onelinesetup script), `bin/detect-versions` runs first and pins the PHP, nginx, OpenSearch, database, RabbitMQ, and cache images that match the chosen edition/version. The pins are written to a generated `compose.versions.yaml` that loads after `compose.yaml`/`compose.dev.yaml` so its image tags override the defaults.
@@ -363,6 +369,7 @@ bin/detect-versions
 - `bin/blackfire`: Disable or enable Blackfire. Accepts argument `disable`, `enable`, or `status`. Ex. `bin/blackfire enable`
 - `bin/cache-clean`: Access the [cache-clean](https://github.com/mage2tv/magento-cache-clean) CLI. Note the watcher is automatically started at startup in `bin/start`. Ex. `bin/cache-clean config full_page`
 - `bin/check-dependencies`: Provides helpful recommendations for dependencies tailored to the chosen Magento version. Reads from `compose/lib/versions.tsv` for currently-supported versions so it stays in sync with `bin/detect-versions`.
+- `bin/check-update`: Check whether a newer version of `docker-magento` is available, by comparing the `## Version` comment in your `compose.yaml` against the configured repo/branch. Run with `--check` for the cached, non-blocking variant used as a pre-flight in `bin/start`, or `--exit-code` to exit `1` when an update is available. Configured via `env/docker-magento.env`, overridable in `env/local/docker-magento.env`.
 - `bin/detect-versions`: Generate a `compose.versions.yaml` that pins service image tags (PHP, nginx, OpenSearch, db, RabbitMQ, cache) to match your installed Magento/Mage-OS version. Run with no args to auto-resolve from `src/composer.json`, or pass `[edition] [version]` explicitly. Add `--check` for a read-only drift check (used as a pre-flight in `bin/start`). See the "Auto-detected service image versions" section above for the load order and override semantics.
 - `bin/cli`: Run any CLI command without going into the bash prompt. Ex. `bin/cli ls`
 - `bin/clinotty`: Run any CLI command with no TTY. Ex. `bin/clinotty chmod u+x bin/magento`
@@ -438,7 +445,7 @@ bin/detect-versions
 - `bin/test/unit`: Run unit tests for a specific path. Ex. `bin/test/unit my-dir`
 - `bin/test/unit-coverage`: Generate unit tests coverage reports, saved to the folder `dev/tests/unit/report`. Ex. `bin/test/unit-coverage my-dir`
 - `bin/test/unit-xdebug`: Run unit tests with Xdebug. Ex. `bin/test/unit-xdebug my-dir`
-- `bin/update`: Update your project to the most recent version of `docker-magento`.
+- `bin/update`: Update your project to the most recent version of `docker-magento`, pulling from the repo/branch configured in `env/docker-magento.env`. See `bin/check-update` to find out whether there is anything to pull.
 - `bin/vendor-to-artifact`: Convert the installed packages of a vendor to zip artifacts in `src/lib/artifacts/<vendor>/`, without the Composer patches. Ex. `bin/vendor-to-artifact amasty`
 - `bin/xdebug`: _Deprecated._ Xdebug now runs in a dedicated `phpfpm-xdebug` container and is triggered by the `XDEBUG_SESSION` cookie — no toggle script is needed. See the Xdebug sections below for setup.
 

@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+#
+# bin/check-update [--check] [--refresh] [--config] [--quiet] [--exit-code]
+#
+# Compares the `## Version` comment in the local compose.yaml against the same
+# comment in compose/compose.yaml on the configured repo and branch, and tells
+# you to run bin/update when a newer version is available.
+#
+# Repo, branch, TTL and the on/off switch come from env/docker-magento.env.
+# Override them in env/local/docker-magento.env (excluded from bin/update, like
+# every other local override) or by exporting DOCKER_MAGENTO_REPO /
+# DOCKER_MAGENTO_BRANCH. The older .docker-magento.env is still read, and still
+# wins, for projects that already use it.
+#
+# Usage modes:
+#
+#   bin/check-update
+#     Manual mode. Always queries the network, refreshes the cache and reports
+#     both versions.
+#
+#   bin/check-update --check
+#     Non-blocking mode used by bin/start. Prints the notice from the cache and
+#     refreshes the cache in the background when it is older than
+#     DOCKER_MAGENTO_UPDATE_CHECK_TTL seconds. Never waits on the network, and
+#     does nothing at all when DOCKER_MAGENTO_UPDATE_CHECK=0.
+#
+#   bin/check-update --refresh
+#     Updates the cache silently. This is what --check forks in the background.
+#
+#   bin/check-update --config
+#     Prints the resolved "repo<TAB>branch". Used by bin/update.
+#
+# Other flags: --quiet suppresses the "up to date" and warning lines, and
+# --exit-code makes an available update exit 1. Without --exit-code the script
+# always exits 0, so it never breaks a caller.
+
+set -euo pipefail
+
+DEFAULT_REPO="DmitryFurs/docker-magento"
+DEFAULT_BRANCH="custom"
+DEFAULT_TTL=86400
+TIMEOUT="${DOCKER_MAGENTO_UPDATE_CHECK_TIMEOUT:-5}"
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CACHE_FILE="$ROOT/.docker-magento-update-check"
+
+YELLOW='\033[0;33m'
+NC='\033[0m'
+
+CHECK_MODE=0
+REFRESH_MODE=0
+CONFIG_MODE=0
+QUIET_MODE=0
+EXIT_CODE_MODE=0
+
+warn() {
+  printf "${YELLOW}check-update: %s${NC}\n" "$1" >&2
+}
+
+report() {
+  [ "$QUIET_MODE" -eq 1 ] || printf '%s\n' "$1"
+}
+
+# 1. exported variables, 2. .docker-magento.env, 3. env/local/docker-magento.env,
+# 4. env/docker-magento.env, 5. the defaults above.
+load_config() {
+  local pre_repo="${DOCKER_MAGENTO_REPO:-}"
+  local pre_branch="${DOCKER_MAGENTO_BRANCH:-}"
+  local pre_enabled="${DOCKER_MAGENTO_UPDATE_CHECK:-}"
+  local pre_ttl="${DOCKER_MAGENTO_UPDATE_CHECK_TTL:-}"
+
+  if [ -f "$ROOT/env/docker-magento.env" ]; then
+    # shellcheck source=../env/docker-magento.env
+    source "$ROOT/env/docker-magento.env"
+  fi
+
+  if [ -f "$ROOT/env/local/docker-magento.env" ]; then
+    # shellcheck disable=SC1091
+    source "$ROOT/env/local/docker-magento.env"
+  fi
+
+  if [ -f "$ROOT/.docker-magento.env" ]; then
+    # shellcheck disable=SC1091
+    source "$ROOT/.docker-magento.env"
+  fi
+
+  if [ -n "$pre_repo" ]; then DOCKER_MAGENTO_REPO="$pre_repo"; fi
+  if [ -n "$pre_branch" ]; then DOCKER_MAGENTO_BRANCH="$pre_branch"; fi
+  if [ -n "$pre_enabled" ]; then DOCKER_MAGENTO_UPDATE_CHECK="$pre_enabled"; fi
+  if [ -n "$pre_ttl" ]; then DOCKER_MAGENTO_UPDATE_CHECK_TTL="$pre_ttl"; fi
+
+  REPO="${DOCKER_MAGENTO_REPO:-$DEFAULT_REPO}"
+  BRANCH="${DOCKER_MAGENTO_BRANCH:-$DEFAULT_BRANCH}"
+  ENABLED="${DOCKER_MAGENTO_UPDATE_CHECK:-1}"
+  TTL="${DOCKER_MAGENTO_UPDATE_CHECK_TTL:-$DEFAULT_TTL}"
+  case "$TTL" in *[!0-9]*) TTL="$DEFAULT_TTL" ;; esac
+}
+
+parse_version() {
+  sed -n 's/^## Version \([0-9][0-9.]*\).*/\1/p' | head -1
+}
+
+local_version() {
+  [ -f compose.yaml ] || return 1
+  local version
+  version="$(parse_version < compose.yaml)"
+  [ -n "$version" ] || return 1
+  printf '%s\n' "$version"
+}
+
+remote_version() {
+  local url="https://raw.githubusercontent.com/$REPO/$BRANCH/compose/compose.yaml"
+  local body version
+  body="$(curl -fsSL --max-time "$TIMEOUT" "$url" 2>/dev/null)" || return 1
+  version="$(printf '%s\n' "$body" | parse_version)"
+  [ -n "$version" ] || return 1
+  printf '%s\n' "$version"
+}
+
+is_newer() {
+  local current="$1"
+  local candidate="$2"
+  [ -n "$current" ] && [ -n "$candidate" ] || return 1
+  [ "$current" != "$candidate" ] || return 1
+  [ "$(printf '%s\n%s\n' "$current" "$candidate" | sort -V | tail -1)" = "$candidate" ]
+}
+
+cache_write() {
+  printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$1" "$REPO" "$BRANCH" > "$CACHE_FILE" 2>/dev/null || return 1
+}
+
+# Prints "version<TAB>age_in_seconds", or returns 1 when there is no usable
+# entry for the configured repo and branch.
+cache_read() {
+  local stamp version repo branch
+  [ -f "$CACHE_FILE" ] || return 1
+  IFS=$'\t' read -r stamp version repo branch < "$CACHE_FILE" || return 1
+  [ -n "${version:-}" ] || return 1
+  [ "${repo:-}" = "$REPO" ] || return 1
+  [ "${branch:-}" = "$BRANCH" ] || return 1
+  case "${stamp:-}" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\t%s\n' "$version" "$(( $(date +%s) - stamp ))"
+}
+
+repeat() {
+  local char="$1"
+  local count="$2"
+  local out=""
+  while [ "$count" -gt 0 ]; do
+    out="$out$char"
+    count=$((count - 1))
+  done
+  printf '%s' "$out"
+}
+
+notice() {
+  # Measured with a single-character stand-in for the arrow, so that box
+  # alignment never depends on the locale handling multi-byte characters.
+  local measure="Update available: $1 > $2"
+  local line_one="Update available: $1 → $2"
+  local line_two="Run bin/update to upgrade."
+  local width=${#measure}
+  if [ ${#line_two} -gt "$width" ]; then width=${#line_two}; fi
+  width=$((width + 4))
+
+  printf "${YELLOW}╭%s╮\n" "$(repeat '─' "$width")"
+  printf "│  %s%s  │\n" "$line_one" "$(repeat ' ' $((width - 4 - ${#measure})))"
+  printf "│  %s%s  │\n" "$line_two" "$(repeat ' ' $((width - 4 - ${#line_two})))"
+  printf "╰%s╯${NC}\n" "$(repeat '─' "$width")"
+}
+
+finish() {
+  # 1 = an update is available, and only when the caller asked for it.
+  if [ "$1" -eq 1 ] && [ "$EXIT_CODE_MODE" -eq 1 ]; then
+    exit 1
+  fi
+  exit 0
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check) CHECK_MODE=1; shift ;;
+    --refresh) REFRESH_MODE=1; shift ;;
+    --config) CONFIG_MODE=1; shift ;;
+    --quiet|-q) QUIET_MODE=1; shift ;;
+    --exit-code) EXIT_CODE_MODE=1; shift ;;
+    -h|--help)
+      sed -n '3,35p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      warn "unknown option: $1"
+      exit 0
+      ;;
+  esac
+done
+
+load_config
+
+if [ "$CONFIG_MODE" -eq 1 ]; then
+  printf '%s\t%s\n' "$REPO" "$BRANCH"
+  exit 0
+fi
+
+LOCAL_VERSION="$(local_version || true)"
+
+if [ -z "$LOCAL_VERSION" ]; then
+  if [ "$REFRESH_MODE" -eq 0 ] && [ "$CHECK_MODE" -eq 0 ]; then
+    warn "no '## Version' comment found in compose.yaml"
+  fi
+  finish 0
+fi
+
+if [ "$REFRESH_MODE" -eq 1 ]; then
+  REMOTE_VERSION="$(remote_version || true)"
+  if [ -n "$REMOTE_VERSION" ]; then cache_write "$REMOTE_VERSION" || true; fi
+  exit 0
+fi
+
+if [ "$CHECK_MODE" -eq 1 ]; then
+  [ "$ENABLED" != "0" ] || exit 0
+
+  CACHED="$(cache_read || true)"
+  CACHED_VERSION="${CACHED%%$'\t'*}"
+  CACHED_AGE="${CACHED##*$'\t'}"
+
+  if [ -z "$CACHED" ] || [ "$CACHED_AGE" -ge "$TTL" ]; then
+    # Detached so a slow or unreachable network never delays bin/start. The
+    # notice shows on the next start, once the cache has been written.
+    ( "$0" --refresh >/dev/null 2>&1 & ) &
+  fi
+
+  if is_newer "$LOCAL_VERSION" "$CACHED_VERSION"; then
+    notice "$LOCAL_VERSION" "$CACHED_VERSION"
+    finish 1
+  fi
+
+  finish 0
+fi
+
+report "Source:  $REPO@$BRANCH"
+report "Local:   $LOCAL_VERSION"
+
+REMOTE_VERSION="$(remote_version || true)"
+
+if [ -z "$REMOTE_VERSION" ]; then
+  [ "$QUIET_MODE" -eq 1 ] || warn "could not read the remote version from $REPO@$BRANCH"
+  finish 0
+fi
+
+report "Latest:  $REMOTE_VERSION"
+cache_write "$REMOTE_VERSION" || true
+
+if is_newer "$LOCAL_VERSION" "$REMOTE_VERSION"; then
+  notice "$LOCAL_VERSION" "$REMOTE_VERSION"
+  finish 1
+fi
+
+report "docker-magento is up to date ($LOCAL_VERSION)."
+finish 0

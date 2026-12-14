@@ -429,12 +429,16 @@ bin/detect-versions
 - `bin/setup`: Run the Magento setup process to install Magento from the source code, with optional domain name. Defaults to `magento.test`. Ex. `bin/setup magento.test`
 - `bin/setup-composer-auth`: Setup authentication credentials for Composer.
 - `bin/setup-domain`: Setup Magento domain name. Ex: `bin/setup-domain magento.test`
+- `bin/setup-domain-config`: Set the secure and unsecure base URLs, without changing `/etc/hosts` or the SSL certificate. Useful after a database import. Defaults to `MAGENTO_DOMAIN` from the env files. Ex. `bin/setup-domain-config magento.test`
+- `bin/setup-elasticsearch`: Point Magento to the Elasticsearch container and lock the settings for this environment. Uses the `elasticsearch8` or `elasticsearch7` engine, depending on the enabled Magento module.
 - `bin/setup-grunt`: Install and configure Grunt JavaScript task runner to compile .less files
 - `bin/setup-install`: Automates the installation process for a Magento instance.
 - `bin/setup-integration-tests`: Script to set up integration tests.
 - `bin/setup-nginx`: Update Magento's `nginx.conf` so cookie-triggered Xdebug routing works. Auto-run by `bin/setup`; existing projects can re-run it once to opt in.
+- `bin/setup-opensearch`: Point Magento to the OpenSearch container and lock the settings for this environment. Uses the `opensearch` engine, or `elasticsearch7` on Magento versions without the OpenSearch module.
 - `bin/setup-pwa-studio`: (BETA) Install PWA Studio (requires NodeJS and Yarn to be installed on the host machine). Pass in your base site domain, otherwise the default `master-7rqtwti-mfwmkrjfqvbjk.us-4.magentosite.cloud` will be used. Ex: `bin/setup-pwa-studio magento.test`.
 - `bin/setup-pwa-studio-sampledata`: This script makes it easier to install Venia sample data. Pass in your base site domain, otherwise the default `master-7rqtwti-mfwmkrjfqvbjk.us-4.magentosite.cloud` will be used. Ex: `bin/setup-pwa-studio-sampledata magento.test`.
+- `bin/setup-security`: Turn off the forced admin password change and password expiration.
 - `bin/setup-ssl`: Generate an SSL certificate for one or more domains. Ex. `bin/setup-ssl magento.test foo.test`
 - `bin/setup-ssl-ca`: Generate a certificate authority and copy it to the host.
 - `bin/spx`: Disable or enable output compression to enable or disable SPX. Accepts params `disable` (default) or `enable`. Ex. `bin/spx enable`

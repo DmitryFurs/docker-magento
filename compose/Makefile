@@ -83,13 +83,17 @@ help:
 	@echo "$(call format,setup,'Run the Magento setup process$(comma) with optional domain name.')"
 	@echo "$(call format,setup-composer-auth,'Setup authentication credentials for Composer.')"
 	@echo "$(call format,setup-domain,'Setup Magento domain name.')"
+	@echo "$(call format,setup-domain-config,'Set the Magento base URLs only$(comma) e.g. after a database import.')"
+	@echo "$(call format,setup-elasticsearch,'Point Magento to the Elasticsearch container.')"
 	@echo "$(call format,setup-grunt,'Install and configure Grunt JavaScript task runner.')"
 	@echo "$(call format,setup-install,'Automates the installation process for a Magento instance.')"
 	@echo "$(call format,setup-integration-tests,'Script to set up integration tests.')"
 	@echo "$(call format,setup-mcp,'Seed src/.mcp.json so AI tools (Claude/Codex) use the docker-magento MCP server.')"
 	@echo "$(call format,setup-nginx,'Update Magento nginx.conf for cookie-triggered Xdebug routing. Auto-run by bin/setup; can be re-run for existing setups.')"
+	@echo "$(call format,setup-opensearch,'Point Magento to the OpenSearch container.')"
 	@echo "$(call format,setup-pwa-studio,'(BETA) Install PWA Studio.')"
 	@echo "$(call format,setup-pwa-studio-sampledata,'This script makes it easier to install Venia sample data.')"
+	@echo "$(call format,setup-security,'Turn off the forced admin password change and password expiration.')"
 	@echo "$(call format,setup-ssl,'Generate an SSL certificate for one or more domains.')"
 	@echo "$(call format,setup-ssl-ca,'Generate a certificate authority and copy it to the host.')"
 	@echo "$(call format,spx,'Disable or enable output compression to enable or disable SPX.')"
@@ -280,6 +284,12 @@ setup-composer-auth:
 setup-domain:
 	@./bin/setup-domain $(call args)
 	
+setup-domain-config:
+	@./bin/setup-domain-config $(call args)
+
+setup-elasticsearch:
+	@./bin/setup-elasticsearch
+
 setup-grunt:
 	@./bin/setup-grunt
 	
@@ -295,12 +305,18 @@ setup-mcp:
 setup-nginx:
 	@./bin/setup-nginx
 
+setup-opensearch:
+	@./bin/setup-opensearch
+
 setup-pwa-studio:
 	@./bin/setup-pwa-studio $(call args)
 
 setup-pwa-studio-sampledata:
 	@./bin/setup-pwa-studio-sampledata $(call args)
 	
+setup-security:
+	@./bin/setup-security
+
 setup-ssl:
 	@./bin/setup-ssl $(call args)
 

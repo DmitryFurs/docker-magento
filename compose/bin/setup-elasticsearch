@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=../lib/env.sh
+. "$(dirname "$0")/../lib/env.sh"
+# shellcheck source=../lib/search.sh
+. "$(dirname "$0")/../lib/search.sh"
+load_env elasticsearch
+
+MODULE="$(first_enabled_module Magento_Elasticsearch8 Magento_Elasticsearch7)"
+set_search_engine "$MODULE" "$ES_HOST" "$ES_PORT"

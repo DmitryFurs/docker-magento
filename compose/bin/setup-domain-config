@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -o errexit
+
+# shellcheck source=../lib/env.sh
+. "$(dirname "$0")/../lib/env.sh"
+load_env magento
+
+DOMAIN="${1:-$MAGENTO_DOMAIN}"
+[ -z "$DOMAIN" ] && echo "Please specify a domain name (ex. magento.test)" >&2 && exit 1
+
+echo "Set https://${DOMAIN}/ to web/secure/base_url and web/unsecure/base_url"
+bin/clinotty bin/magento config:set web/secure/base_url https://"$DOMAIN"/
+bin/clinotty bin/magento config:set web/unsecure/base_url https://"$DOMAIN"/

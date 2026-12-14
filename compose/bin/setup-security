@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -o errexit
+
+bin/clinotty bin/magento config:set admin/security/password_is_forced 0
+bin/clinotty bin/magento config:set admin/security/password_lifetime 0

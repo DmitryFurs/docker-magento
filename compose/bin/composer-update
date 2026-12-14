@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
 
+echo "Current Composer version:"
+bin/composer --version || echo "Composer is not installed"
+
 echo "Downloading composer.phar, just a moment..."
 
-# shellcheck source=../env/composer.env
-source env/composer.env
+# shellcheck source=../lib/env.sh
+. "$(dirname "$0")/../lib/env.sh"
+load_env composer
 
-bin/clinotty curl -sS -O https://getcomposer.org/download/${COMPOSER_VERSION}/composer.phar
-bin/clinotty curl -sS -O https://getcomposer.org/download/${COMPOSER_VERSION}/composer.phar.sha256sum
-bin/clinotty shasum -a 256 -c composer.phar.sha256sum
+bin/clinotty curl -fsS -O "https://getcomposer.org/download/${COMPOSER_VERSION}/composer.phar"
+bin/clinotty curl -fsS -O "https://getcomposer.org/download/${COMPOSER_VERSION}/composer.phar.sha256sum"
+if ! bin/clinotty shasum -a 256 -c composer.phar.sha256sum; then
+  echo "Composer ${COMPOSER_VERSION} could not be verified, keeping the current version." >&2
+  bin/root rm -f composer.phar composer.phar.sha256sum
+  exit 1
+fi
 bin/root rm composer.phar.sha256sum
-[ $? != 0 ] && echo "sha256 checksum do not match!" && exit
 
 bin/root rm /usr/local/bin/composer
 bin/root chmod +x composer.phar
 bin/root mv composer.phar /usr/local/bin/composer
 
+echo "New Composer version:"
 bin/composer --version

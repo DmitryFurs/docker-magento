@@ -15,12 +15,30 @@ git fetch origin "$BRANCH" -qqq
 git checkout "origin/$BRANCH" -- compose
 cd - > /dev/null
 
+# Anything in env/ that upstream does not ship is yours, and the rsync below
+# would delete it. Move it into env/local/, where it survives every update and
+# still wins over the shipped defaults.
+mkdir -p env/local
+for file in env/*.env; do
+  name="$(basename "$file")"
+  if [ ! -e "$file" ] || [ -e "$TMPDIR/repo/compose/$file" ]; then
+    continue
+  fi
+  if [ -e "env/local/$name" ]; then
+    echo "Skipping $file, env/local/$name already exists"
+    continue
+  fi
+  mv "$file" "env/local/$name"
+  echo "Moved $file to env/local/$name so it survives future updates"
+done
+
 rsync -a --delete --include='.gitignore' \
       --exclude='.*' \
       --exclude='src' \
       --exclude='dumps' \
       --exclude='images' \
       --exclude='ticket' \
+      --exclude='/env/local' \
       --exclude='/compose.override.yaml' \
       "$TMPDIR/repo/compose/" ./
 

@@ -32,7 +32,10 @@ services:
   phpfpm:
     image: markoshust/magento-php:8.4-fpm-2
     volumes: *appvolumes
-    env_file: env/phpfpm.env
+    env_file:
+      - env/phpfpm.env
+      - path: env/local/phpfpm.env
+        required: false
     #extra_hosts: *appextrahosts
 
   phpfpm-xdebug:
@@ -41,6 +44,10 @@ services:
     env_file:
       - env/phpfpm.env
       - env/phpfpm-xdebug.env
+      - path: env/local/phpfpm.env
+        required: false
+      - path: env/local/phpfpm-xdebug.env
+        required: false
     #extra_hosts: *appextrahosts
 
   db:
@@ -52,7 +59,10 @@ services:
       --log_bin_trust_function_creators=1
     ports:
       - "3306:3306"
-    env_file: env/db.env
+    env_file:
+      - env/db.env
+      - path: env/local/db.env
+        required: false
     volumes:
       - dbdata:/var/lib/mysql
 
@@ -65,7 +75,10 @@ services:
   #    --log_bin_trust_function_creators=1
   #  ports:
   #    - "3306:3306"
-  #  env_file: env/db.env
+  #  env_file:
+  #    - env/db.env
+  #    - path: env/local/db.env
+  #      required: false
   #  volumes:
   #    - dbdata:/var/lib/mysql
 
@@ -86,7 +99,10 @@ services:
     ports:
       - "9200:9200"
       - "9300:9300"
-    env_file: env/opensearch.env
+    env_file:
+      - env/opensearch.env
+      - path: env/local/opensearch.env
+        required: false
     environment:
       - "discovery.type=single-node"
       ## Avoid test failures due to small disks
@@ -108,7 +124,10 @@ services:
   #  ports:
   #    - "9200:9200"
   #    - "9300:9300"
-  #  env_file: env/elasticsearch.env
+  #  env_file:
+  #    - env/elasticsearch.env
+  #    - path: env/local/elasticsearch.env
+  #      required: false
   #  environment:
   #    - "discovery.type=single-node"
   #    ## Avoid test failures due to small disks
@@ -129,7 +148,10 @@ services:
       - "5672:5672"
     volumes:
       - rabbitmqdata:/var/lib/rabbitmq
-    env_file: env/rabbitmq.env
+    env_file:
+      - env/rabbitmq.env
+      - path: env/local/rabbitmq.env
+        required: false
 
   mailcatcher:
     image: sj26/mailcatcher:v0.10.0
@@ -141,14 +163,20 @@ services:
   #  container_name: cloudflared-tunnel
   #  image: cloudflare/cloudflared:latest
   #  command: tunnel run
-  #  env_file: env/cloudflare.env
+  #  env_file:
+  #    - env/cloudflare.env
+  #    - path: env/local/cloudflare.env
+  #      required: false
 
   ## Blackfire support, uncomment to enable
   #blackfire:
   #  image: blackfire/blackfire:2
   #  ports:
   #    - "8307"
-  #  env_file: env/blackfire.env
+  #  env_file:
+  #    - env/blackfire.env
+  #    - path: env/local/blackfire.env
+  #      required: false
 
 volumes:
   appdata:

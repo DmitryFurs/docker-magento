@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 
+# shellcheck source=../lib/env.sh
+. "$(dirname "$0")/../lib/env.sh"
+
 read -r -p "Create an admin (a) or a customer (c)? [a/c]: " account_type
 
 if [[ "$account_type" == [Aa] ]]; then
   read -r -p "Enter details manually (m) or use env file (e)? [m/e]: " admin_source
 
   if [[ "$admin_source" == [Ee] ]]; then
-    source env/magento.env
+    load_env magento
     USERNAME="${MAGENTO_ADMIN_USER}"
     PASSWORD="${MAGENTO_ADMIN_PASSWORD}"
     EMAIL="${MAGENTO_ADMIN_EMAIL}"

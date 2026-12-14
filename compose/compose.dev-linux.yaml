@@ -12,7 +12,10 @@ services:
 
   phpmyadmin:
     image: linuxserver/phpmyadmin
-    env_file: env/db.env
+    env_file:
+      - env/db.env
+      - path: env/local/db.env
+        required: false
     ports:
       - "8080:80"
     depends_on:

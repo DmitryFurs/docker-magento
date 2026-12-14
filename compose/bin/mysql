@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
-ENV_DIR="$(dirname "$0")/../env"
-# shellcheck source=../env/db.env
-source "$ENV_DIR/db.env"
+# shellcheck source=../lib/env.sh
+. "$(dirname "$0")/../lib/env.sh"
+load_env db
 
 if [[ "$1" == "--db" ]]; then
   MYSQL_DATABASE="$2"

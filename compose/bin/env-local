@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+#
+# bin/env-local [<name>...]
+#
+# Manages the local env overrides in env/local/.
+#
+# env/*.env holds the shipped defaults and is overwritten wholesale by
+# bin/update. env/local/*.env mirrors those filenames, holds only the keys you
+# want to change, and is excluded from both bin/update and git.
+#
+# With no arguments, lists every env file and whether it has a local override.
+# With one or more <name> arguments (the filename without .env), scaffolds
+# env/local/<name>.env seeded with the defaults commented out, so you can see
+# what is overridable. An existing override is never modified.
+
+set -euo pipefail
+
+# shellcheck source=../lib/env.sh
+. "$(dirname "$0")/../lib/env.sh"
+
+cd "$ENV_LIB_ROOT"
+
+mkdir -p env/local
+
+if [ $# -eq 0 ]; then
+  printf '%-24s %s\n' "ENV FILE" "LOCAL OVERRIDE"
+  for file in env/*.env; do
+    [ -e "$file" ] || continue
+    name="$(basename "$file" .env)"
+    if [ -f "env/local/$name.env" ]; then
+      keys="$(grep -cE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=' "env/local/$name.env" || true)"
+      printf '%-24s %s\n' "$name" "env/local/$name.env ($keys key(s))"
+    else
+      printf '%-24s %s\n' "$name" "-"
+    fi
+  done
+  echo
+  echo "Create one with: bin/env-local <name>"
+  exit 0
+fi
+
+for name in "$@"; do
+  name="${name%.env}"
+  default="env/$name.env"
+  local_file="env/local/$name.env"
+
+  if [ -f "$local_file" ]; then
+    echo "$local_file already exists, leaving it alone."
+    continue
+  fi
+
+  {
+    echo "# Local overrides for $default."
+    echo "#"
+    echo "# Loaded after the shipped defaults, so every key set here wins."
+    echo "# Not committed, and never touched by bin/update. Uncomment only what"
+    echo "# you actually want to change."
+    echo
+    if [ -f "$default" ]; then
+      sed -e 's/^\([A-Za-z_][A-Za-z0-9_]*=\)/#\1/' "$default"
+    else
+      echo "# No shipped default exists for '$name' — this file stands alone."
+    fi
+  } > "$local_file"
+
+  echo "Created $local_file"
+done

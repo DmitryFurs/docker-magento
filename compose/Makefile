@@ -43,6 +43,7 @@ help:
 	@echo "$(call format,docker-stats,'Display status for CPU$(comma) memory usage$(comma) and memory limit of currently-running Docker containers.')"
 	@echo "$(call format,download,'Download & extract specific Magento version to the src directory.')"
 	@echo "$(call format,ece-patches,'Run the Cloud Patches CLI.')"
+	@echo "$(call format,env-local,'List or scaffold local env overrides in env/local/$(comma) which survive bin/update.')"
 	@echo "$(call format,fixowns,'This will fix filesystem ownerships within the container.')"
 	@echo "$(call format,fixperms,'This will fix filesystem permissions within the container.')"
 	@echo "$(call format,grunt,'Run the grunt binary.')"
@@ -160,6 +161,9 @@ docker-stats:
 	
 download:
 	@./bin/download $(call args)
+
+env-local:
+	@./bin/env-local $(call args)
 
 fixowns:
 	@./bin/fixowns $(call args)

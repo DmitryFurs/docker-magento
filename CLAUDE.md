@@ -32,7 +32,7 @@ Docker development environment for Magento 2, based on Mark Shust's docker-magen
 2. `compose.healthcheck.yaml` — health checks (always loaded)
 3. `compose.dev.yaml` — dev bind mounts for hot-reload (loaded unless `--no-dev` passed)
 
-**Environment config**: `compose/env/*.env` files (db.env, magento.env, phpfpm.env, opensearch.env, rabbitmq.env, etc.)
+**Environment config**: `compose/env/*.env` holds the **shipped defaults** (db.env, magento.env, phpfpm.env, opensearch.env, rabbitmq.env, etc.) and is overwritten wholesale by `bin/update` — never edit these. `compose/env/local/*.env` mirrors those filenames and holds **local overrides**; it is excluded from `bin/update` and from git. Both layers load for containers (each `env_file:` lists the default followed by an optional `env/local/` entry) and for host scripts (`load_env <name>` from `compose/lib/env.sh`). Later wins; exported shell variables do not. Use `bin/env-local` to list or scaffold overrides.
 
 ## Key Commands
 
@@ -92,7 +92,7 @@ bin/debug-cli <command>      # run Magento CLI with Xdebug attached
 
 ### Database
 ```bash
-bin/mysql                    # MySQL CLI (credentials from env/db.env)
+bin/mysql                    # MySQL CLI (credentials from env/db.env + env/local/db.env)
 bin/mysqldump                # database backup
 ```
 
@@ -121,7 +121,7 @@ bin/fixperms                 # fix permissions
 - Error handling: `set -o errexit` or `set -euo pipefail`
 - All container commands go through `bin/docker-compose` (auto-detects compose v1/v2)
 - CLI execution pattern: `bin/cli` → `bin/docker-compose exec phpfpm`
-- Environment sourcing: `source env/db.env` or `source ../env/magento.env`
+- Environment sourcing: `. "$(dirname "$0")/../lib/env.sh"` then `load_env db magento` — never `source env/*.env` directly, or local overrides are skipped
 
 ## Custom Docker Images
 

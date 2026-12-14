@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -o errexit
 
-# shellcheck source=../env/magento.env
-source env/magento.env
+# shellcheck source=../lib/env.sh
+. "$(dirname "$0")/../lib/env.sh"
+load_env magento
 
 open "https://${MAGENTO_DOMAIN}/"

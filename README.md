@@ -238,7 +238,8 @@ bin/composer install
 bin/mysql < ../existing/magento.sql
 
 # Update database connection details to use the above Docker database credentials:
-# Also note: creds for the database server (MariaDB by default) are defined at startup from env/db.env
+# Also note: creds for the database server (MariaDB by default) are defined at startup from env/db.env,
+# overridable in env/local/db.env
 # vi src/app/etc/env.php
 
 # Import app-specific environment settings:
@@ -299,6 +300,33 @@ services:
 
 `bin/update` will not touch `compose.override.yaml`, so your customizations stick around.
 
+### Persisting local env values across updates
+
+`env/*.env` holds the **shipped defaults**, and `bin/update` overwrites that whole directory — anything you edit there is lost on the next update. Put your own values in `env/local/*.env` instead: mirror the filename, set only the keys you want to change, and leave the rest alone.
+
+```
+env/db.env              MYSQL_PASSWORD=magento      <- shipped default
+env/local/db.env        MYSQL_PASSWORD=s3cret       <- yours, wins
+```
+
+Every other key in `env/db.env` still applies. `env/local/` is excluded from both `bin/update` and git, so your values survive updates and never reach the repo.
+
+Use `bin/env-local` to manage them:
+
+```
+bin/env-local             # list every env file and whether it has an override
+bin/env-local db magento  # scaffold overrides, seeded with the defaults commented out
+```
+
+Both layers load everywhere:
+
+- **Containers** — every `env_file:` in `compose.yaml` and `compose.dev.yaml` lists `env/<name>.env` followed by an optional `env/local/<name>.env`. Later files win, and a missing override file is fine.
+- **Host scripts** — `bin/mysql`, `bin/setup`, `bin/setup-install`, `bin/browse` and the rest call `load_env <name>` from `lib/env.sh`, which sources the default and then the override.
+
+Variables already exported in your shell do **not** win — the files are the source of truth, so a stray `MYSQL_PASSWORD` in your environment can never silently change what `bin/mysql` connects with. (`bin/check-update` is the one exception, and documents its own `DOCKER_MAGENTO_*` precedence.)
+
+Some env files exist only locally — `hyva.env`, for instance, holds a license key that was never part of the repo. Put those straight into `env/local/`. If `bin/update` finds one sitting in `env/`, it moves it into `env/local/` for you rather than deleting it.
+
 ### Auto-detected service image versions
 
 When you install Magento or Mage-OS via `bin/download` (or directly through the onelinesetup script), `bin/detect-versions` runs first and pins the PHP, nginx, OpenSearch, database, RabbitMQ, and cache images that match the chosen edition/version. The pins are written to a generated `compose.versions.yaml` that loads after `compose.yaml`/`compose.dev.yaml` so its image tags override the defaults.
@@ -355,6 +383,7 @@ bin/detect-versions
 - `bin/docker-stats`: Display container name and container ID, status for CPU, memory usage(in MiB and %), and memory limit of currently-running Docker containers.
 - `bin/download`: Download a specific Magento/Mage-OS version from Composer to the container, with optional arguments of the type ("mageos" [default], "community", or "enterprise") and version ([default] is defined in `bin/download`). Ex. `bin/download` (Mage-OS 3.0.0) or `bin/download community 2.4.9`
 - `bin/ece-patches`: Run the Cloud Patches CLI. Ex: `bin/ece-tools apply`
+- `bin/env-local`: List the local env overrides in `env/local/`, or scaffold new ones seeded with the shipped defaults commented out. These survive `bin/update`. Ex. `bin/env-local` or `bin/env-local db magento`
 - `bin/fixowns`: This will fix filesystem ownerships within the container.
 - `bin/fixperms`: This will fix filesystem permissions within the container.
 - `bin/grunt`: Run the grunt binary. Ex. `bin/grunt exec`
@@ -364,7 +393,7 @@ bin/detect-versions
 - `bin/magento`: Run the Magento CLI. Ex: `bin/magento cache:flush`
 - `bin/magento-version`: Determine the Magento version installed in the current environment.
 - `bin/mftf`: Run the Magento MFTF. Ex: `bin/mftf build:project`
-- `bin/mysql`: Run the MySQL CLI with database config from `env/db.env`. Use `--db <name>` to connect to a specific database. Ex. `bin/mysql -e "EXPLAIN core_config_data"` or `bin/mysql --db other_db < magento.sql`
+- `bin/mysql`: Run the MySQL CLI with database config from `env/db.env` (plus `env/local/db.env`). Use `--db <name>` to connect to a specific database. Ex. `bin/mysql -e "EXPLAIN core_config_data"` or `bin/mysql --db other_db < magento.sql`
 - `bin/mysql-prepare`: Decompress and clean a MySQL dump for import (removes `DEFINER` clauses, fixes `utf8mb4_0900_ai_ci` collation). Supports `.sql`, `.gz`, `.bz2`, `.xz`, `.zst`. Ex. `bin/mysql-prepare dump.sql.gz | bin/mysql`
 - `bin/mysqldump`: Backup the Magento database. Ex. `bin/mysqldump > magento.sql`
 - `bin/n98-magerun2`: Access the [n98-magerun2](https://github.com/netz98/n98-magerun2) CLI. Ex: `bin/n98-magerun2 dev:console`
@@ -817,14 +846,14 @@ These docker images have built-in support for Blackfire.io. The Blackfire probe 
 To enable it:
 
 1. Uncomment the `blackfire` service in `compose.yaml`.
-2. Add your server credentials to `env/blackfire.env`:
+2. Add your server credentials to `env/local/blackfire.env` (run `bin/env-local blackfire` to scaffold it):
 
     ```
     BLACKFIRE_SERVER_ID={YOUR_SERVER_ID}
     BLACKFIRE_SERVER_TOKEN={YOUR_SERVER_TOKEN}
     ```
 
-3. Add your client credentials to `env/phpfpm.env`:
+3. Add your client credentials to `env/local/phpfpm.env` (run `bin/env-local phpfpm` to scaffold it):
 
     ```
     BLACKFIRE_CLIENT_ID={YOUR_CLIENT_ID}
@@ -841,7 +870,7 @@ These docker images have built-in support for Cloudflare Tunnel. It can be usefu
 
 To use it:
 
-- First, create a tunnel in Cloudflare Zero Trust and add the token to `env/cloudflare.env`.
+- First, create a tunnel in Cloudflare Zero Trust and add the token to `env/local/cloudflare.env` (run `bin/env-local cloudflare` to scaffold it).
 - Next, uncomment Cloudflare Tunnel section in main `compose.yaml`.
 - Finally, restart the containers with `bin/restart`.
 

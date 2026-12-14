@@ -24,3 +24,6 @@
 !/docker-compose.dev-linux.yml
 !/docker-compose.dev-ssh.yml
 !/Makefile
+
+# Local env overrides: never committed, never touched by bin/update.
+/env/local/*.env

@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
 set -o errexit
-ENV_DIR="$(dirname "$0")/../env"
-if [ -f "$ENV_DIR/magento.env" ]; then
-    # shellcheck source=../env/magento.env
-    source "$ENV_DIR/magento.env"
-else
-    echo "Warning: magento.env file not found."
-fi
+# shellcheck source=../lib/env.sh
+. "$(dirname "$0")/../lib/env.sh"
+load_env magento
 
 MEM_BYTES=$(docker info -f '{{.MemTotal}}')
 MEM_MB=$(( MEM_BYTES / 1000000 ))

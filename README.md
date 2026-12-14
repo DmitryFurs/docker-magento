@@ -242,6 +242,9 @@ bin/mysql < ../existing/magento.sql
 # overridable in env/local/db.env
 # vi src/app/etc/env.php
 
+# If the project has no such file yet, start from the Magento 2.4 one in template/app/etc/:
+# copy it to src/app/etc/ without the .2.4.dist suffix and set your project's crypt key
+
 # Import app-specific environment settings:
 bin/magento app:config:import
 

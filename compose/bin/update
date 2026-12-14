@@ -28,17 +28,23 @@ cd - > /dev/null
 # would delete it. Move it into env/local/, where it survives every update and
 # still wins over the shipped defaults.
 mkdir -p env/local
-for file in env/*.env; do
+for file in env/*; do
   name="$(basename "$file")"
-  if [ ! -e "$file" ] || [ -e "$TMPDIR/repo/compose/$file" ]; then
+  if [ ! -e "$file" ] || [ "$name" = local ] || [ -e "$TMPDIR/repo/compose/$file" ]; then
     continue
   fi
-  if [ -e "env/local/$name" ]; then
-    echo "Skipping $file, env/local/$name already exists"
-    continue
+  target="env/local/$name"
+  if [ -e "$target" ]; then
+    if [ -f "$file" ] && cmp -s "$file" "$target"; then
+      continue
+    fi
+    target="env/local/${name%.*}.previous-$(date +%Y%m%d-%H%M%S)"
+    if [[ "$name" == *.* ]]; then
+      target="$target.${name##*.}"
+    fi
   fi
-  mv "$file" "env/local/$name"
-  echo "Moved $file to env/local/$name so it survives future updates"
+  mv "$file" "$target"
+  echo "Moved $file to $target so it survives future updates"
 done
 
 rsync -a --include='.gitignore' \

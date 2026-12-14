@@ -9,20 +9,44 @@ version() {
   sed -n 's/^## Version \([0-9][0-9.]*\).*/\1/p' compose.yaml | head -1
 }
 
-IFS=$'\t' read -r REPO BRANCH < <(bin/check-update --config)
+REPO="${DOCKER_MAGENTO_REPO:-DmitryFurs/docker-magento}"
+BRANCH="${DOCKER_MAGENTO_BRANCH:-custom}"
+if [ -f bin/check-update ]; then
+  IFS=$'\t' read -r REPO BRANCH < <(bin/check-update --config)
+fi
 
 PREVIOUS_VERSION="$(version)"
-TMPDIR=$(mktemp -d)
+SOURCE="${DOCKER_MAGENTO_UPDATE_SOURCE:-}"
 
-trap 'rm -rf "$TMPDIR"' EXIT
+if [ -z "$SOURCE" ]; then
+  TMPDIR=$(mktemp -d)
+  trap 'rm -rf "$TMPDIR"' EXIT
 
-echo "Fetching $BRANCH branch from $REPO..."
-git init -qqq "$TMPDIR/repo"
-cd "$TMPDIR/repo"
-git remote add origin "https://github.com/$REPO.git"
-git fetch origin "$BRANCH" -qqq
-git checkout "origin/$BRANCH" -- compose
-cd - > /dev/null
+  echo "Fetching $BRANCH branch from $REPO..."
+  git init -qqq "$TMPDIR/repo"
+  cd "$TMPDIR/repo"
+  git remote add origin "https://github.com/$REPO.git"
+  git fetch origin "$BRANCH" -qqq
+  git checkout "origin/$BRANCH" -- compose
+  cd - > /dev/null
+  SOURCE="$TMPDIR/repo/compose"
+
+  if ! cmp -s "$SOURCE/bin/update" bin/update \
+    && grep -q DOCKER_MAGENTO_UPDATE_SOURCE "$SOURCE/bin/update"; then
+    cp "$SOURCE/bin/update" bin/update.new
+    chmod +x bin/update.new
+    mv bin/update.new bin/update
+    echo "Updated bin/update, continuing with the new version..."
+    DOCKER_MAGENTO_UPDATE_SOURCE="$SOURCE" DOCKER_MAGENTO_REPO="$REPO" \
+      DOCKER_MAGENTO_BRANCH="$BRANCH" bin/update
+    exit
+  fi
+fi
+
+if [ ! -d "$SOURCE/bin" ]; then
+  echo "No docker-magento files found in $SOURCE" >&2
+  exit 1
+fi
 
 # Anything in env/ that upstream does not ship is yours, and the rsync below
 # would delete it. Move it into env/local/, where it survives every update and
@@ -30,7 +54,7 @@ cd - > /dev/null
 mkdir -p env/local
 for file in env/*; do
   name="$(basename "$file")"
-  if [ ! -e "$file" ] || [ "$name" = local ] || [ -e "$TMPDIR/repo/compose/$file" ]; then
+  if [ ! -e "$file" ] || [ "$name" = local ] || [ -e "$SOURCE/$file" ]; then
     continue
   fi
   target="env/local/$name"
@@ -51,13 +75,13 @@ rsync -a --include='.gitignore' \
       --exclude='.*' \
       --exclude='/images' \
       --exclude='/compose.override.yaml' \
-      "$TMPDIR/repo/compose/" ./
+      "$SOURCE/" ./
 
 # Remove files that are no longer shipped, but only inside shipped folders, so
 # everything else in the project root is left alone.
 for dir in bin env lib mcp template; do
-  [ -d "$TMPDIR/repo/compose/$dir" ] || continue
-  rsync -a --delete --exclude='.*' --exclude='/local' "$TMPDIR/repo/compose/$dir/" "./$dir/"
+  [ -d "$SOURCE/$dir" ] || continue
+  rsync -a --delete --exclude='.*' --exclude='/local' "$SOURCE/$dir/" "./$dir/"
 done
 
 CURRENT_VERSION="$(version)"

@@ -30,6 +30,7 @@ help:
 	@echo "$(call format,clinotty,'Run any CLI command with no TTY.')"
 	@echo "$(call format,cliq,'Run any CLI command but pipe all output to /dev/null.')"
 	@echo "$(call format,composer,'Run the composer binary.')"
+	@echo "$(call format,composer-audit,'List vulnerable Composer packages and update only those.')"
 	@echo "$(call format,composer-require-audit,'Report versions and PHP support of the required Composer packages as CSV.')"
 	@echo "$(call format,configure-linux,'Adds the Docker container IP address to /etc/hosts if not already present. Optionally enables port 9003 for Xdebug.')"
 	@echo "$(call format,copyfromcontainer,'Copy folders or files from container to host.')"
@@ -150,6 +151,9 @@ composer:
 
 configure-linux:
 	@./bin/configure-linux
+
+composer-audit:
+	@./bin/composer-audit $(call args)
 
 composer-require-audit:
 	@./bin/composer-require-audit $(call args)

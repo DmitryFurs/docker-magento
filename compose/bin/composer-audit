@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
+MIN_COMPOSER_VERSION="2.4.0"
+COMPOSER_LOCK="${PROJECT_ROOT}/src/composer.lock"
+
+usage() {
+    cat <<'USAGE'
+Usage: bin/composer-audit [options] [package...] [-- <composer update options>]
+
+Audit the locked dependencies and update only the vulnerable packages
+together with their dependencies (composer update -w).
+
+Extra package names are appended to the list found by the audit. Use them for
+packages composer reports as "locked to version X and an update of this package
+was not requested", so the solver may move them without -W unlocking the whole
+project.
+
+Options:
+  -l, --list       Only list the vulnerable and abandoned packages, do not update
+  -W, --with-all-dependencies
+                   Use composer update -W instead of -w, so packages locked by
+                   a root requirement (symfony/process, ...) can be updated too
+      --dry-run    Simulate the update without writing composer.lock or vendor
+      --no-dev     Ignore vulnerabilities in require-dev packages
+  -y, --yes        Do not ask for confirmation before updating
+  -h, --help       Show this help
+
+--dry-run implies --yes, nothing is written so there is nothing to confirm.
+
+With --list, the exit code is 0 without known vulnerabilities, 1 with them and
+2 if the audit could not run.
+
+Everything after -- is forwarded to composer update as well, e.g.:
+  bin/composer-audit --dry-run
+  bin/composer-audit --yes -- --no-scripts
+  bin/composer-audit --dry-run magento/magento2-functional-testing-framework
+USAGE
+    exit 0
+}
+
+fail() {
+    printf 'Error: %s\n' "$1" >&2
+    exit 2
+}
+
+require_command() {
+    command -v "$1" >/dev/null 2>&1 || fail "Required command not found: $1"
+}
+
+package_is_locked() {
+    jq -e --arg name "$1" \
+        '[(.packages // [])[], (.["packages-dev"] // [])[]] | any(.name == $name)' \
+        "$COMPOSER_LOCK" >/dev/null 2>&1
+}
+
+package_listed() {
+    local candidate="$1" package
+    for package in ${UPDATE_PACKAGES[@]+"${UPDATE_PACKAGES[@]}"}; do
+        if [ "$package" = "$candidate" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+version_ge() {
+    [ "$(printf '%s\n%s\n' "$2" "$1" | LC_ALL=C sort -V | head -n1)" = "$2" ]
+}
+
+COLOR_RESET=""
+COLOR_CRITICAL=""
+COLOR_HIGH=""
+COLOR_MEDIUM=""
+COLOR_LOW=""
+COLOR_UNKNOWN=""
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
+    COLOR_RESET=$'\033[0m'
+    COLOR_CRITICAL=$'\033[1;31m'
+    COLOR_HIGH=$'\033[31m'
+    COLOR_MEDIUM=$'\033[33m'
+    COLOR_LOW=$'\033[36m'
+    COLOR_UNKNOWN=$'\033[90m'
+fi
+
+LIST_ONLY=0
+ASSUME_YES=0
+DRY_RUN=0
+UPDATE_FLAG="-w"
+AUDIT_OPTIONS=(--locked --format=json --no-ansi --no-interaction)
+UPDATE_OPTIONS=()
+EXTRA_PACKAGES=()
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -l|--list) LIST_ONLY=1 ;;
+        -W|--with-all-dependencies) UPDATE_FLAG="-W" ;;
+        --dry-run) DRY_RUN=1; UPDATE_OPTIONS+=(--dry-run) ;;
+        -y|--yes) ASSUME_YES=1 ;;
+        --no-dev) AUDIT_OPTIONS+=(--no-dev); UPDATE_OPTIONS+=(--no-dev) ;;
+        -h|--help) usage ;;
+        --) shift; while [ $# -gt 0 ]; do UPDATE_OPTIONS+=("$1"); shift; done; break ;;
+        -*) fail "Unknown option: $1 (use -- to forward options to composer update)" ;;
+        *) EXTRA_PACKAGES+=("$1") ;;
+    esac
+    shift
+done
+
+require_command jq
+require_command sort
+require_command docker
+
+cd "$PROJECT_ROOT"
+
+COMPOSER_VERSION="$(bin/clinotty composer --version --no-ansi 2>/dev/null \
+    | head -n1 \
+    | grep -oE '[0-9]+(\.[0-9]+)+' \
+    | head -n1 || true)"
+
+[ -n "$COMPOSER_VERSION" ] \
+    || fail "Unable to detect the composer version, is the phpfpm container running? (bin/start)"
+
+COMPARABLE_VERSION="$COMPOSER_VERSION"
+while [ "$(printf '%s' "$COMPARABLE_VERSION" | tr -cd '.' | wc -c | tr -d ' ')" -lt 2 ]; do
+    COMPARABLE_VERSION="${COMPARABLE_VERSION}.0"
+done
+
+version_ge "$COMPARABLE_VERSION" "$MIN_COMPOSER_VERSION" \
+    || fail "composer audit requires composer ${MIN_COMPOSER_VERSION} or newer, ${COMPOSER_VERSION} is installed (bin/composer-install)"
+
+printf 'Auditing locked packages with composer %s...\n\n' "$COMPOSER_VERSION"
+
+AUDIT_JSON="$(mktemp "${TMPDIR:-/tmp}/composer-audit.XXXXXX")"
+
+AUDIT_ERROR="$(mktemp "${TMPDIR:-/tmp}/composer-audit-error.XXXXXX")"
+trap 'rm -f "$AUDIT_JSON" "$AUDIT_ERROR"' EXIT
+
+set +e
+bin/clinotty composer audit "${AUDIT_OPTIONS[@]}" > "$AUDIT_JSON" 2> "$AUDIT_ERROR"
+AUDIT_STATUS=$?
+set -e
+
+if ! jq -e 'type == "object"' "$AUDIT_JSON" >/dev/null 2>&1; then
+    printf 'Error: composer audit did not return valid JSON (exit code %s)\n' "$AUDIT_STATUS" >&2
+    printf -- '--- composer output ---\n' >&2
+    cat "$AUDIT_ERROR" "$AUDIT_JSON" >&2
+    exit 2
+fi
+
+jq '.advisories = ((.advisories // {})
+    | if type == "array"
+        then (map(select(.packageName != null))
+            | group_by(.packageName)
+            | map({key: .[0].packageName, value: .})
+            | from_entries)
+        elif type == "object" then .
+        else {}
+    end)' "$AUDIT_JSON" > "${AUDIT_JSON}.tmp" && mv "${AUDIT_JSON}.tmp" "$AUDIT_JSON"
+
+ABANDONED="$(jq -r '(.abandoned // {}) | if type == "object" then . else {} end
+    | to_entries as $items
+    | ([$items[] | .["key"] | length] | max) as $width
+    | $items[]
+    | .["key"] as $name
+    | "  " + $name + (" " * ($width - ($name | length)))
+        + (if (.value | type) == "string" and .value != "" then "  use " + .value + " instead" else "  no replacement suggested" end)' "$AUDIT_JSON")"
+
+if [ -n "$ABANDONED" ]; then
+    printf 'Abandoned packages (not replaced by this command):\n%s\n\n' "$ABANDONED"
+fi
+
+PACKAGES=()
+while IFS= read -r package; do
+    if [ -n "$package" ]; then
+        PACKAGES+=("$package")
+    fi
+done < <(jq -r '.advisories | keys[]' "$AUDIT_JSON")
+
+if [ ${#PACKAGES[@]} -eq 0 ]; then
+    printf 'No security vulnerability advisories found.\n'
+    exit 0
+fi
+
+jq -r \
+    --arg reset "$COLOR_RESET" \
+    --arg critical "$COLOR_CRITICAL" \
+    --arg high "$COLOR_HIGH" \
+    --arg medium "$COLOR_MEDIUM" \
+    --arg low "$COLOR_LOW" \
+    --arg unknown "$COLOR_UNKNOWN" \
+    '{critical: $critical, high: $high, medium: $medium, low: $low} as $palette
+    | [.advisories
+        | to_entries[]
+        | .key as $package
+        | .value[]
+        | (.severity // "unknown") as $level
+        | {
+            package: $package,
+            severity: "[" + $level + "]",
+            color: ($palette[$level] // $unknown),
+            identifier: (.cve // .advisoryId // "-"),
+            title: (.title // "-")
+        }]
+    | (map(.package | length) | max) as $packageWidth
+    | (map(.severity | length) | max) as $severityWidth
+    | (map(.identifier | length) | max) as $identifierWidth
+    | .[]
+    | "  "
+        + .package + (" " * ($packageWidth - (.package | length)))
+        + "  " + .color + .severity + $reset + (" " * ($severityWidth - (.severity | length)))
+        + "  " + .identifier + (" " * ($identifierWidth - (.identifier | length)))
+        + "  " + .title' "$AUDIT_JSON"
+
+printf '\n%s vulnerable package(s): %s\n' "${#PACKAGES[@]}" "${PACKAGES[*]}"
+
+UPDATE_PACKAGES=("${PACKAGES[@]}")
+ADDED_PACKAGES=()
+
+for package in ${EXTRA_PACKAGES[@]+"${EXTRA_PACKAGES[@]}"}; do
+    package_is_locked "$package" \
+        || fail "Package not found in composer.lock: ${package}"
+    if ! package_listed "$package"; then
+        UPDATE_PACKAGES+=("$package")
+        ADDED_PACKAGES+=("$package")
+    fi
+done
+
+if [ ${#ADDED_PACKAGES[@]} -ne 0 ]; then
+    printf '%s extra package(s): %s\n' "${#ADDED_PACKAGES[@]}" "${ADDED_PACKAGES[*]}"
+fi
+
+if [ $LIST_ONLY -eq 1 ]; then
+    exit 1
+fi
+
+if [ $ASSUME_YES -eq 0 ] && [ $DRY_RUN -eq 0 ]; then
+    [ -t 0 ] || fail "Not running interactively, pass --yes to update without confirmation"
+    printf '\n'
+    read -r -p "Run composer update ${UPDATE_FLAG} for these packages? [y/N] " CONFIRMATION
+    case "$CONFIRMATION" in
+        [Yy]|[Yy][Ee][Ss]) ;;
+        *) printf 'Aborted.\n'; exit 0 ;;
+    esac
+fi
+
+printf '\n'
+
+RUNNER=bin/clinotty
+if [ -t 0 ] && [ -t 1 ]; then
+    RUNNER=bin/cli
+fi
+
+UPDATE_STATUS=0
+"$RUNNER" composer update "$UPDATE_FLAG" "${UPDATE_PACKAGES[@]}" ${UPDATE_OPTIONS[@]+"${UPDATE_OPTIONS[@]}"} || UPDATE_STATUS=$?
+
+if [ $UPDATE_STATUS -ne 0 ]; then
+    printf '\nThe update failed. If a package has no fixed version which composer.json allows,\n' >&2
+    printf 'change its version there first. To update the other packages anyway, with\n' >&2
+    printf 'Composer 2.11 or newer: bin/composer-audit -- --no-blocking\n' >&2
+fi
+
+exit $UPDATE_STATUS

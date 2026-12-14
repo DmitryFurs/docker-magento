@@ -379,6 +379,7 @@ bin/detect-versions
 - `bin/clinotty`: Run any CLI command with no TTY. Ex. `bin/clinotty chmod u+x bin/magento`
 - `bin/cliq`: The same as `bin/cli`, but pipes all output to `/dev/null`. Useful for a quiet CLI, or implementing long-running processes.
 - `bin/composer`: Run the composer binary. Ex. `bin/composer install`
+- `bin/composer-audit`: List the locked packages with known vulnerabilities and, after confirmation, update only those with their dependencies. `--list` changes nothing and returns `1` if it finds any. Needs Composer 2.4 or later and `jq`. Ex. `bin/composer-audit --list` or `bin/composer-audit --dry-run`
 - `bin/composer-require-audit`: Write a CSV report of the packages required in `composer.json`: installed and available versions, origin, and support for a target PHP version. Amasty packages are also checked on the vendor website; add `--no-real-latest` to skip that. Ex. `bin/composer-require-audit 8.4`
 - `bin/configure-linux`: Adds the Docker container's IP address to the system's `/etc/hosts` file if it's not already present. Additionally, it prompts the user to open port 9003 for Xdebug if desired.
 - `bin/copyfromcontainer`: Copy folders or files from container to host. Ex. `bin/copyfromcontainer vendor`
@@ -463,6 +464,7 @@ bin/detect-versions
 - `bin/test/unit-coverage`: Generate unit tests coverage reports, saved to the folder `dev/tests/unit/report`. Ex. `bin/test/unit-coverage my-dir`
 - `bin/test/unit-xdebug`: Run unit tests with Xdebug. Ex. `bin/test/unit-xdebug my-dir`
 - `bin/update`: Update your project to the most recent version of `docker-magento`, pulling from the repo/branch configured in `env/docker-magento.env`. See `bin/check-update` to find out whether there is anything to pull.
+- `bin/upgrade-patch-helper`: Upgrade Composer packages and report which of your overrides and patches need a check, using [this tool](https://github.com/idhlagency/ampersand-magento2-upgrade-patch-helper). If the update fails, `composer.json`, `composer.lock` and `vendor` are restored. Run `bin/upgrade-patch-helper-cleanup` when you are done. Ex. `bin/upgrade-patch-helper --latest amasty` or `bin/upgrade-patch-helper --all`
 - `bin/vendor-to-artifact`: Convert the installed packages of a vendor to zip artifacts in `src/lib/artifacts/<vendor>/`, without the Composer patches. Ex. `bin/vendor-to-artifact amasty`
 - `bin/xdebug`: _Deprecated._ Xdebug now runs in a dedicated `phpfpm-xdebug` container and is triggered by the `XDEBUG_SESSION` cookie — no toggle script is needed. See the Xdebug sections below for setup.
 

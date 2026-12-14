@@ -1,8 +1,68 @@
 #!/usr/bin/env bash
 set -euo pipefail
+{
 
 UPGRADE_HELPER_REPO="https://github.com/idhlagency/ampersand-magento2-upgrade-patch-helper"
 UPGRADE_HELPER_PATH="/var/www/upgrade-patch-helper"
+LATEST_CONSTRAINT="*@stable"
+BACKUP_PATH="/tmp/upgrade-patch-helper-backup"
+
+usage() {
+    cat <<'EOF'
+Usage: bin/upgrade-patch-helper [--latest] [--keep spec ...] [package[:constraint] | vendor | vendor/* ...]
+       bin/upgrade-patch-helper --all
+
+Without packages the script asks for them interactively.
+
+  --all               update all packages (composer update -W), same as '*'
+  --latest            upgrade packages without an explicit constraint to the latest stable
+                      version and pin them in composer.json as ^MAJOR.MINOR
+  vendor              expands to every direct requirement vendor/* from composer.lock
+  vendor/pattern*     expands the pattern against direct requirements from composer.lock
+  package:constraint  require the package with the given constraint ("latest" is allowed)
+  --keep spec[,spec]  keep locked packages at their current versions, even when -w would
+                      update them; spec is a vendor, vendor/pattern* or exact package name;
+                      comma-separated and/or repeatable
+  -h, --help          show this help
+
+If the update fails, composer.json, composer.lock and vendor are restored.
+
+Examples:
+  bin/upgrade-patch-helper amasty
+  bin/upgrade-patch-helper --latest amasty
+  bin/upgrade-patch-helper amasty/module-gdpr:^3.0 amasty/label
+  bin/upgrade-patch-helper --latest --keep hyva-themes,mollie amasty
+  bin/upgrade-patch-helper --latest --keep hyva-themes --keep mollie/magento2,twig/twig amasty
+EOF
+}
+
+locked_versions() {
+    # shellcheck disable=SC2016
+    bin/clinotty composer show --locked --format=json "$@" </dev/null 2>/dev/null \
+        | bin/clinotty php -r '$d = json_decode(stream_get_contents(STDIN), true); foreach ($d["locked"] ?? [] as $p) { echo $p["name"], " ", $p["version"], PHP_EOL; }' \
+        | tr -d '\r'
+}
+
+require_packages() {
+    local spec dev_packages
+    local regular=()
+    local dev=()
+    # shellcheck disable=SC2016
+    dev_packages="$(bin/clinotty php -r '$c = json_decode(file_get_contents("composer.json"), true); echo implode(PHP_EOL, array_keys($c["require-dev"] ?? []));' </dev/null | tr -d '\r')"
+    for spec in "$@"; do
+        if grep -qxF "${spec%%:*}" <<< "$dev_packages"; then
+            dev+=("$spec")
+        else
+            regular+=("$spec")
+        fi
+    done
+    if [[ ${#regular[@]} -gt 0 ]]; then
+        bin/clinotty composer require --no-update "${regular[@]}"
+    fi
+    if [[ ${#dev[@]} -gt 0 ]]; then
+        bin/clinotty composer require --dev --no-update "${dev[@]}"
+    fi
+}
 
 step() {
     echo ""
@@ -10,45 +70,235 @@ step() {
     echo ""
 }
 
-step "Step 0: Cleaning up leftovers from previous runs"
-bin/clinotty bash -c "rm -rf vendor_orig vendor.patch vendor_files_to_check.patch patch-helper-output.txt classmap.json"
-
-step "Step 1: Preparing vendor folder"
-bin/clinotty composer install
-
-step "Step 2: Backing up vendor folder"
-bin/clinotty mv vendor/ vendor_orig/
-
-step "Step 3: Collecting packages to upgrade"
-packages=()
-update_all=false
-echo "Enter '*' to update all packages (composer update -W)."
-while true; do
-    read -rp "Enter package name (or press Enter to finish): " pkg
-    [[ -z "$pkg" ]] && break
-    if [[ "$pkg" == "*" ]]; then
-        update_all=true
-        break
-    fi
-    read -rp "Enter version for $pkg (or press Enter to keep current constraint): " version
-    if [[ -n "$version" ]]; then
-        bin/clinotty composer remove "$pkg" --no-update
-        bin/clinotty composer require "$pkg" "$version" --no-update
-    fi
-    packages+=("$pkg")
+latest_default=0
+update_all=0
+upgrading=0
+blocking_flag=()
+args=()
+keep_specs=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --latest) latest_default=1 ;;
+        --all|'*') update_all=1 ;;
+        --keep)
+            [[ $# -lt 2 ]] && { echo "--keep needs a value" >&2; exit 1; }
+            keep_specs+=("$2")
+            shift
+            ;;
+        --keep=*) keep_specs+=("${1#--keep=}") ;;
+        -h|--help) usage; exit 0 ;;
+        -*) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
+        *) args+=("$1") ;;
+    esac
+    shift
 done
 
-if [[ "$update_all" == false && ${#packages[@]} -eq 0 ]]; then
+if [[ $update_all -eq 1 && $latest_default -eq 1 && ${#args[@]} -eq 0 ]]; then
+    echo "--latest needs packages, it cannot be used with --all alone" >&2
+    exit 1
+fi
+
+# shellcheck disable=SC2329
+restore() {
+    local status=$?
+    trap - EXIT INT TERM
+    [[ $upgrading -eq 1 ]] || exit "$status"
+    step "The upgrade failed, restoring composer.json, composer.lock and vendor"
+    bin/clinotty bash -c "pkill -f 'composer update'; for i in 1 2 3 4 5; do pgrep -f 'composer update' >/dev/null || break; sleep 1; done" || true
+    if bin/clinotty bash -c "set -e; cat $BACKUP_PATH/composer.json > composer.json; cat $BACKUP_PATH/composer.lock > composer.lock; if [ -d vendor_orig ]; then rm -rf vendor; mv vendor_orig vendor; fi; rm -rf $BACKUP_PATH"; then
+        echo "Restored. Nothing was upgraded."
+    else
+        echo "Could not restore. The originals are in the container: $BACKUP_PATH and /var/www/html/vendor_orig" >&2
+    fi
+    [[ $status -ne 0 ]] || status=1
+    exit "$status"
+}
+
+packages=()
+update_targets=()
+requires=()
+pins=()
+keep_with=()
+
+add_package() {
+    local pkg="$1"
+    local constraint="$2"
+    local existing
+    for existing in ${packages[@]+"${packages[@]}"}; do
+        [[ "$existing" == "$pkg" ]] && return 0
+    done
+    if [[ -z "$constraint" && $latest_default -eq 1 ]]; then
+        constraint="latest"
+    fi
+    case "$constraint" in
+        "") ;;
+        latest)
+            requires+=("$pkg:$LATEST_CONSTRAINT")
+            pins+=("$pkg")
+            ;;
+        *) requires+=("$pkg:$constraint") ;;
+    esac
+    packages+=("$pkg")
+}
+
+add_spec() {
+    local spec="$1"
+    local constraint="${2:-}"
+    local name="$spec"
+    local found=0
+    local pkg
+    if [[ -z "$constraint" && "$spec" == *:* ]]; then
+        name="${spec%%:*}"
+        constraint="${spec#*:}"
+    fi
+    if [[ "$name" != */* ]]; then
+        name="$name/*"
+    fi
+    update_targets+=("$name")
+    if [[ "$name" != *"*"* ]]; then
+        add_package "$name" "$constraint"
+        return 0
+    fi
+    while read -r pkg; do
+        [[ -z "$pkg" ]] && continue
+        add_package "$pkg" "$constraint"
+        found=1
+    done < <(bin/clinotty composer show --locked --direct --name-only --no-ansi "$name" </dev/null 2>/dev/null | tr -d '\r' | awk 'NF {print $1}')
+    if [[ $found -eq 0 ]]; then
+        echo "No direct requirements match $name" >&2
+        exit 1
+    fi
+}
+
+collect_kept() {
+    local spec item name version matched
+    local items=()
+    local specs=()
+    for spec in "${keep_specs[@]}"; do
+        IFS=',' read -ra items <<< "$spec"
+        for item in ${items[@]+"${items[@]}"}; do
+            item="${item// /}"
+            [[ -z "$item" ]] && continue
+            [[ "$item" != */* ]] && item="$item/*"
+            specs+=("$item")
+        done
+    done
+    while read -r name version; do
+        matched=0
+        for spec in "${specs[@]}"; do
+            # shellcheck disable=SC2053
+            [[ "$name" == $spec ]] && matched=1
+        done
+        [[ $matched -eq 0 ]] && continue
+        if [[ "$version" == dev-* ]]; then
+            echo "Cannot keep $name at $version, skipping" >&2
+            continue
+        fi
+        keep_with+=("--with" "$name:$version")
+        echo "  $name $version"
+    done < <(locked_versions)
+    if [[ ${#keep_with[@]} -eq 0 ]]; then
+        echo "No locked packages match --keep ${keep_specs[*]}" >&2
+        exit 1
+    fi
+}
+
+step "Step 0: Cleaning up leftovers from previous runs"
+bin/clinotty bash -c "rm -rf vendor_orig vendor.patch vendor_files_to_check.patch patch-helper-output.txt classmap.json" </dev/null
+
+step "Step 1: Preparing vendor folder"
+bin/clinotty composer install </dev/null
+
+step "Step 2: Collecting packages to upgrade"
+if [[ ${#args[@]} -gt 0 ]]; then
+    for arg in "${args[@]}"; do
+        add_spec "$arg"
+    done
+elif [[ $update_all -eq 0 ]]; then
+    echo "Enter '*' to update all packages (composer update -W)."
+    while true; do
+        read -rp "Enter package name, vendor or pattern (or press Enter to finish): " pkg
+        [[ -z "$pkg" ]] && break
+        if [[ "$pkg" == "*" ]]; then
+            update_all=1
+            break
+        fi
+        read -rp "Enter version for $pkg (Enter to keep current constraint, \"latest\" for latest stable): " version
+        add_spec "$pkg" "$version"
+    done
+fi
+
+if [[ $update_all -eq 0 && ${#packages[@]} -eq 0 ]]; then
     echo "No packages specified. Exiting."
     exit 1
 fi
 
-step "Step 4: Running composer update"
-if [[ "$update_all" == true ]]; then
-    bin/clinotty composer update -W
-else
-    bin/clinotty composer update "${packages[@]}" -w
+if [[ $update_all -eq 1 ]]; then
+    echo "Updating all packages"
 fi
+if [[ ${#packages[@]} -gt 0 ]]; then
+    echo "Packages to upgrade (${#packages[@]}):"
+    printf '  %s\n' "${packages[@]}"
+fi
+
+if [[ ${#keep_specs[@]} -gt 0 ]]; then
+    echo ""
+    echo "Packages kept at locked versions:"
+    collect_kept
+fi
+
+update_help="$(bin/clinotty composer update --help --no-ansi 2>/dev/null || true)"
+for flag in --no-blocking --no-security-blocking; do
+    if [[ "$update_help" == *"$flag "* ]]; then
+        blocking_flag=("$flag")
+        break
+    fi
+done
+
+bin/clinotty bash -c "rm -rf $BACKUP_PATH && mkdir -p $BACKUP_PATH && cp composer.json composer.lock $BACKUP_PATH/"
+trap restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+upgrading=1
+
+if [[ ${#requires[@]} -gt 0 ]]; then
+    require_packages "${requires[@]}"
+fi
+
+step "Step 3: Backing up vendor folder"
+bin/clinotty mv vendor/ vendor_orig/
+
+step "Step 4: Running composer update"
+if [[ $update_all -eq 1 ]]; then
+    bin/clinotty composer update ${keep_with[@]+"${keep_with[@]}"} -W ${blocking_flag[@]+"${blocking_flag[@]}"}
+else
+    bin/clinotty composer update "${update_targets[@]}" ${keep_with[@]+"${keep_with[@]}"} -w ${blocking_flag[@]+"${blocking_flag[@]}"}
+fi
+
+if [[ ${#pins[@]} -gt 0 ]]; then
+    step "Step 4b: Pinning latest packages in composer.json"
+    pinned=()
+    while read -r name version; do
+        for pkg in "${pins[@]}"; do
+            [[ "$pkg" != "$name" ]] && continue
+            version="${version#v}"
+            if [[ "$version" =~ ^([0-9]+)\.([0-9]+) ]]; then
+                pinned+=("$name:^${BASH_REMATCH[1]}.${BASH_REMATCH[2]}")
+            else
+                echo "Cannot pin $name to $version, keeping $LATEST_CONSTRAINT" >&2
+            fi
+        done
+    done < <(locked_versions --direct)
+    if [[ ${#pinned[@]} -gt 0 ]]; then
+        printf '  %s\n' "${pinned[@]}"
+        require_packages "${pinned[@]}"
+        bin/clinotty composer update "${pins[@]}" --no-install ${blocking_flag[@]+"${blocking_flag[@]}"}
+    fi
+fi
+
+upgrading=0
+trap - EXIT INT TERM
+bin/clinotty rm -rf "$BACKUP_PATH"
 
 step "Step 5: Generating vendor diff"
 bin/clinotty bash -c 'diff -urN vendor_orig/ vendor/ > vendor.patch; [ $? -le 1 ]'
@@ -85,6 +335,9 @@ bin/copyfromcontainer vendor_files_to_check.patch
 bin/copyfromcontainer patch-helper-output.txt
 bin/copyfromcontainer classmap.json
 
+step "Step 10: Security audit of the updated lock file"
+bin/clinotty composer audit --locked --no-ansi || echo "composer audit reported issues, review them before committing"
+
 echo ""
 echo "Done! Output files are in src/"
 echo "  - vendor.patch"
@@ -93,3 +346,6 @@ echo "  - patch-helper-output.txt"
 echo "  - classmap.json"
 echo ""
 echo "You can now use elgentos/magento2-upgrade-gui to browse the results."
+
+exit 0
+}

@@ -54,10 +54,12 @@ help:
 	@echo "$(call format,grunt,'Run the grunt binary.')"
 	@echo "$(call format,init,'Initialize development environment with sample data and dev-related modules.')"
 	@echo "$(call format,install-php-extensions,'Install PHP extension in the container.')"
+	@echo "$(call format,lighthouse,'Run Lighthouse for a store$(comma) a URL or a list of pages.')"
 	@echo "$(call format,log,'Monitor the Magento log files. Pass no params to tail all files.')"
 	@echo "$(call format,magento,'Run the Magento CLI.')"
 	@echo "$(call format,magento-version,'Determine the Magento version installed in the current environment.')"
 	@echo "$(call format,mcp,'Start the docker-magento MCP server (stdio) for AI coding tools.')"
+	@echo "$(call format,mdns,'Publish the .local domains of the store on your network (macOS only).')"
 	@echo "$(call format,mftf,'Run the Magento MFTF.')"
 	@echo "$(call format,mysql,'Run the MySQL CLI with database config from env/db.env.')"
 	@echo "$(call format,mysql-import,'Clean and import a MySQL dump into the database container.')"
@@ -205,6 +207,9 @@ grunt:
 install-php-extensions:
 	@./bin/install-php-extensions $(call args)
 	
+lighthouse:
+	@./bin/lighthouse $(call args)
+
 log:
 	@./bin/log $(call args)
 	
@@ -216,6 +221,9 @@ magento-version:
 
 mcp:
 	@./bin/mcp $(call args)
+
+mdns:
+	@./bin/mdns $(call args)
 
 mftf:
 	@./bin/mftf $(call args)

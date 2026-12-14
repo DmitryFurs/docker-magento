@@ -1,0 +1,730 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_NAME="$(basename "$0")"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+OUTPUT_DIR="${PROJECT_ROOT}/src/var/lighthouse"
+
+# shellcheck source=../lib/env.sh
+. "${PROJECT_ROOT}/lib/env.sh"
+
+MOBILE_USER_AGENT='Mozilla/5.0 (Linux; Android 11; moto g power (2022)) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36'
+DESKTOP_USER_AGENT='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
+CHROME_FLAGS=(
+    --headless=new
+    "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,CalculateNativeWinOcclusion,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,AutofillServerCommunication,PrivacySandboxSettings4"
+    --disable-extensions
+    --disable-component-extensions-with-background-pages
+    --disable-background-networking
+    --disable-component-update
+    --disable-client-side-phishing-detection
+    --disable-sync
+    --metrics-recording-only
+    --disable-default-apps
+    --mute-audio
+    --no-default-browser-check
+    --no-first-run
+    --disable-backgrounding-occluded-windows
+    --disable-renderer-backgrounding
+    --disable-background-timer-throttling
+    --disable-ipc-flooding-protection
+    --password-store=basic
+    --use-mock-keychain
+    --force-fieldtrials=*BackgroundTracing/default/
+    --disable-hang-monitor
+    --disable-prompt-on-repost
+    --disable-domain-reliability
+    --propagate-iph-for-testing
+)
+STORE_SQL="SELECT CONCAT(s.code, IF(g.default_store_id = s.store_id AND w.default_group_id = g.group_id, CONCAT(',', w.code), '')), s.name, COALESCE(
+    (SELECT value FROM core_config_data c WHERE c.path = 'web/secure/base_url' AND c.scope = 'stores' AND c.scope_id = s.store_id),
+    (SELECT value FROM core_config_data c WHERE c.path = 'web/secure/base_url' AND c.scope = 'websites' AND c.scope_id = s.website_id),
+    (SELECT value FROM core_config_data c WHERE c.path = 'web/secure/base_url' AND c.scope = 'default' AND c.scope_id = 0))
+    FROM store s
+    JOIN store_website w ON w.website_id = s.website_id
+    JOIN store_group g ON g.group_id = s.group_id
+    WHERE s.store_id > 0 AND s.is_active = 1
+    ORDER BY s.store_id"
+
+TARGET=""
+ENV_NAME=""
+PAGE_PATH=""
+DEVICE="mobile"
+RUNS=1
+CATEGORIES=""
+AUTH=""
+WARM_UP=1
+OPEN_REPORT=0
+PASS_ARGS=()
+EXTRA_CHROME_FLAGS=()
+TARGET_ALIASES=()
+TARGET_NAMES=()
+TARGET_URLS=()
+CHROME_BIN=""
+CHROME_PID=""
+PROFILE_DIR=""
+CHROME_PORT=""
+FAILED=0
+LAST_HTML=""
+RESOLVED_URL=""
+PAGES=0
+TYPE_FILTER=""
+PAGE_STORES=()
+PAGE_TYPES=()
+PAGE_URLS=()
+LAST_JSON=""
+SUMMARY_FILE=""
+SUMMARY_TABLE=""
+# shellcheck disable=SC2016
+SUMMARY_COLUMNS='def score($k): (.categories[$k].score) as $s | if $s == null then "" else ($s * 100 | round) end;
+    def metric($k): (.audits[$k].numericValue) as $v | if $v == null then "" else ($v | round) end;
+    def cls: (.audits["cumulative-layout-shift"].numericValue) as $v | if $v == null then "" else ($v * 1000 | round / 1000) end;
+    [$store, $type, $device, $url, score("performance"), score("accessibility"), score("best-practices"), score("seo"), score("agentic-browsing"), metric("first-contentful-paint"), metric("largest-contentful-paint"), metric("total-blocking-time"), cls, metric("speed-index"), $report, (.runtimeError.message // $fallback)]'
+# shellcheck disable=SC2016
+RATING_FILTER='def paint($score; $text):
+    (if $score == null then "" elif $score >= 0.9 then $pass elif $score >= 0.5 then $average else $fail end) as $color
+    | if $color == "" then "\($text)" else "\($color)\($text)\($reset)" end;'
+COLOR_ARGS=(--arg pass '' --arg average '' --arg fail '' --arg reset '')
+
+setup_colors() {
+    [[ -t 1 && -z "${NO_COLOR:-}" ]] || return 0
+    case "${COLORTERM:-}" in
+        truecolor|24bit) COLOR_ARGS=(--arg pass $'\033[38;2;0;204;102m' --arg average $'\033[38;2;255;170;51m' --arg fail $'\033[38;2;255;51;51m' --arg reset $'\033[0m') ;;
+        *) COLOR_ARGS=(--arg pass $'\033[38;5;41m' --arg average $'\033[38;5;215m' --arg fail $'\033[38;5;203m' --arg reset $'\033[0m') ;;
+    esac
+}
+
+usage() {
+    cat <<USAGE
+Usage: ${SCRIPT_NAME} [target] [options] [-- lighthouse options]
+
+Target:
+  URL, store code or website code.
+  Without a target, a single store runs directly and several stores show a menu.
+
+Options:
+  -u, --url URL          Test any site, listed or not. Alias: --base-url. https:// is optional
+  -e, --env NAME         local (default), staging, live or any env in bin/env-local lighthouse
+                         Not needed with a URL: listed hosts are detected, others run as custom
+  -p, --path PATH        Page on the store or URL, e.g. /women/tops-women.html
+  -d, --device TYPE      mobile (default), desktop or both
+  -n, --runs N           Repeat N times and report the median run
+  -c, --categories LIST  e.g. performance,accessibility (default: all)
+      --auth USER:PASS   Basic auth for this run, overrides the settings
+      --pages            Test every page in env/local/lighthouse.pages.<env>.csv and
+                         write a summary CSV. Columns: store,type,path
+                         A store or website code limits the run to that store
+  -t, --type LIST        With --pages, only these types, e.g. product,category
+      --no-warm-up       Do not request the page first to fill the page cache
+      --open             Open the HTML report in the browser when finished
+  -h, --help             Show this help
+
+Reports: src/var/lighthouse/<date>-<time>_<env>_<host>_<page>_<device>.report.{html,json}
+
+Examples:
+  bin/lighthouse
+  bin/lighthouse default -p /women/tops-women.html -d both
+  bin/lighthouse default -e staging -n 3
+  bin/lighthouse https://www.example.com/ -- --throttling-method=provided
+  bin/lighthouse --url staging.example.com -p /women/tops-women.html
+  bin/lighthouse --base-url https://other.example.com --auth user:pass
+  bin/lighthouse --pages
+  bin/lighthouse --pages -e live default -t product,category -d both
+USAGE
+}
+
+fail() {
+    printf 'Error: %s\n' "$1" >&2
+    exit 1
+}
+
+require_command() {
+    command -v "$1" >/dev/null 2>&1 || fail "Required command not found: $1"
+}
+
+require_value() {
+    [[ $# -ge 2 && -n "$2" ]] || fail "Option $1 needs a value."
+}
+
+parse_arguments() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -e|--env) require_value "$@"; ENV_NAME="$2"; shift 2 ;;
+            -u|--url|--base-url)
+                require_value "$@"
+                [[ -z "$TARGET" ]] || fail "Only one target is allowed."
+                TARGET="$2"
+                is_url "$TARGET" || TARGET="https://${TARGET}"
+                shift 2
+                ;;
+            -p|--path) require_value "$@"; PAGE_PATH="$2"; shift 2 ;;
+            -d|--device) require_value "$@"; DEVICE="$2"; shift 2 ;;
+            -n|--runs) require_value "$@"; RUNS="$2"; shift 2 ;;
+            -c|--categories) require_value "$@"; CATEGORIES="$2"; shift 2 ;;
+            --auth) require_value "$@"; AUTH="$2"; shift 2 ;;
+            --pages) PAGES=1; shift ;;
+            -t|--type) require_value "$@"; TYPE_FILTER="$2"; shift 2 ;;
+            --no-warm-up) WARM_UP=0; shift ;;
+            --open) OPEN_REPORT=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            --) shift; split_pass_arguments "$@"; break ;;
+            -*) fail "Unknown option: $1. Pass Lighthouse options after --." ;;
+            *)
+                [[ -z "$TARGET" ]] || fail "Only one target is allowed."
+                TARGET="$1"
+                shift
+                ;;
+        esac
+    done
+
+    case "$DEVICE" in
+        mobile|desktop|both) ;;
+        *) fail "Device must be mobile, desktop or both." ;;
+    esac
+    [[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || fail "Runs must be a positive number."
+    [[ -z "$ENV_NAME" || "$ENV_NAME" =~ ^[a-z0-9_]+$ ]] || fail "Env name may only contain a-z, 0-9 and _."
+    [[ -z "$TYPE_FILTER" || "$PAGES" -eq 1 ]] || fail "--type only works with --pages."
+    if [[ "$PAGES" -eq 1 ]]; then
+        [[ -z "$PAGE_PATH" ]] || fail "--path cannot be used with --pages."
+        [[ "$OPEN_REPORT" -eq 0 ]] || fail "--open cannot be used with --pages. Use the links in the output."
+        [[ -z "$TARGET" ]] || ! is_url "$TARGET" || fail "--pages takes a store or website code, not a URL."
+    fi
+}
+
+split_pass_arguments() {
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --chrome-flags=*)
+                local flags=()
+                read -r -a flags <<<"${arg#*=}"
+                EXTRA_CHROME_FLAGS+=(${flags[@]+"${flags[@]}"})
+                ;;
+            *) PASS_ARGS+=("$arg") ;;
+        esac
+    done
+}
+
+upper() {
+    printf '%s' "$1" | tr '[:lower:]' '[:upper:]'
+}
+
+lower() {
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+url_host() {
+    local rest="${1#*://}"
+    rest="${rest%%/*}"
+    rest="${rest%%\?*}"
+    printf '%s' "$rest"
+}
+
+url_path() {
+    local rest="${1#*://}"
+    if [[ "$rest" == */* ]]; then
+        printf '/%s' "${rest#*/}"
+    else
+        printf '/'
+    fi
+}
+
+page_slug() {
+    local slug
+    slug="$(url_path "$1" | tr -cs 'A-Za-z0-9' '-' | sed -e 's/^-//' -e 's/-$//' | cut -c1-60)"
+    printf '%s' "${slug:-home}"
+}
+
+is_url() {
+    [[ "$1" =~ ^https?:// ]]
+}
+
+is_local_host() {
+    local host="${1%%:*}"
+    case "$host" in
+        *.local|*.test|*.localhost|localhost|127.0.0.1) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+configured_store_variables() {
+    compgen -A variable | grep -E '^LIGHTHOUSE_[A-Z0-9_]+_STORES$' || true
+}
+
+env_for_url() {
+    local host variable entry name
+    host="$(url_host "$1")"
+    for variable in $(configured_store_variables); do
+        for entry in ${!variable:-}; do
+            if [[ "$(url_host "${entry#*=}")" == "$host" ]]; then
+                name="${variable#LIGHTHOUSE_}"
+                lower "${name%_STORES}"
+                return
+            fi
+        done
+    done
+    if is_local_host "$host"; then
+        printf 'local'
+    else
+        printf 'custom'
+    fi
+}
+
+read_local_targets() {
+    local rows
+    rows="$(
+        load_env db
+        bin/clinotty mysql -h"${MYSQL_HOST}" -u"${MYSQL_USER}" -p"${MYSQL_PASSWORD}" "${MYSQL_DATABASE}" -N -B -e "$STORE_SQL" </dev/null 2>/dev/null
+    )" || fail "Could not read the store list. Are the containers running? A full URL works without them."
+    printf '%s\n' "$rows"
+}
+
+read_configured_targets() {
+    local variable entry aliases
+    variable="LIGHTHOUSE_$(upper "$ENV_NAME")_STORES"
+    [[ -n "${!variable:-}" ]] || fail "${variable} is not set. Run bin/env-local lighthouse and set it."
+    for entry in ${!variable}; do
+        aliases="${entry%%=*}"
+        printf '%s\t%s\t%s\n' "$aliases" "${aliases%%,*}" "${entry#*=}"
+    done
+}
+
+load_targets() {
+    local rows aliases name url
+    if [[ "$ENV_NAME" == "local" ]]; then
+        rows="$(read_local_targets)"
+    else
+        rows="$(read_configured_targets)"
+    fi
+    while IFS=$'\t' read -r aliases name url; do
+        [[ -n "$aliases" ]] || continue
+        TARGET_ALIASES+=("$aliases")
+        TARGET_NAMES+=("$name")
+        TARGET_URLS+=("$url")
+    done <<<"$rows"
+    [[ ${#TARGET_URLS[@]} -gt 0 ]] || fail "No stores found for env ${ENV_NAME}."
+}
+
+print_targets() {
+    local index
+    for index in "${!TARGET_URLS[@]}"; do
+        printf '  %d) %-28s %-38s %s\n' "$((index + 1))" "${TARGET_ALIASES[$index]}" "${TARGET_NAMES[$index]}" "${TARGET_URLS[$index]}" >&2
+    done
+}
+
+find_target_url() {
+    local index
+    for index in "${!TARGET_URLS[@]}"; do
+        case ",${TARGET_ALIASES[$index]}," in
+            *",$1,"*)
+                printf '%s' "${TARGET_URLS[$index]}"
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+choose_target_url() {
+    local count choice
+    count="${#TARGET_URLS[@]}"
+    if [[ "$count" -eq 1 ]]; then
+        printf '%s' "${TARGET_URLS[0]}"
+        return
+    fi
+    printf 'Stores on %s:\n' "$ENV_NAME" >&2
+    print_targets
+    if [[ ! -t 0 ]]; then
+        printf 'Pass a store code, website code or URL.\n' >&2
+        exit 2
+    fi
+    while true; do
+        printf 'Choose a store [1-%d]: ' "$count" >&2
+        read -r choice || exit 2
+        if [[ "$choice" =~ ^[0-9]+$ ]] && [[ "$choice" -ge 1 && "$choice" -le "$count" ]]; then
+            printf '%s' "${TARGET_URLS[$((choice - 1))]}"
+            return
+        fi
+    done
+}
+
+resolve_url() {
+    local url
+    if [[ -n "$TARGET" ]] && is_url "$TARGET"; then
+        [[ ! "$(url_host "$TARGET")" == *@* ]] || fail "Do not put credentials in the URL, they end up in the report. Set it with bin/env-local lighthouse or use --auth."
+        if [[ -n "$PAGE_PATH" ]]; then
+            TARGET="${TARGET%/}/${PAGE_PATH#/}"
+        fi
+        [[ -n "$ENV_NAME" ]] || ENV_NAME="$(env_for_url "$TARGET")"
+        RESOLVED_URL="$TARGET"
+        return
+    fi
+
+    [[ -n "$ENV_NAME" ]] || ENV_NAME="local"
+    load_targets
+    if [[ -n "$TARGET" ]]; then
+        url="$(find_target_url "$TARGET")" || {
+            printf 'Unknown store or website code on %s: %s\n' "$ENV_NAME" "$TARGET" >&2
+            print_targets
+            exit 1
+        }
+    else
+        url="$(choose_target_url)"
+    fi
+    if [[ -n "$PAGE_PATH" ]]; then
+        url="${url%/}/${PAGE_PATH#/}"
+    fi
+    RESOLVED_URL="$url"
+}
+
+find_chrome() {
+    local candidate
+    for candidate in "${CHROME_PATH:-}" \
+        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
+        '/Applications/Chromium.app/Contents/MacOS/Chromium' \
+        "$(command -v google-chrome || true)" \
+        "$(command -v chromium || true)"; do
+        if [[ -n "$candidate" && -x "$candidate" ]]; then
+            CHROME_BIN="$candidate"
+            return
+        fi
+    done
+    fail "Chrome was not found. Set CHROME_PATH."
+}
+
+stop_chrome() {
+    if [[ -n "$CHROME_PID" ]]; then
+        kill "$CHROME_PID" 2>/dev/null || true
+        wait "$CHROME_PID" 2>/dev/null || true
+        CHROME_PID=""
+    fi
+    if [[ -n "$PROFILE_DIR" ]]; then
+        rm -rf "$PROFILE_DIR"
+        PROFILE_DIR=""
+    fi
+}
+
+encode_uri() {
+    jq -rn --arg value "$1" '$value | @uri'
+}
+
+find_sign_in_path() {
+    local url="$1" origin path code args=(--silent --output /dev/null --write-out '%{http_code}' --max-time 30)
+    origin="${url%%://*}://$(url_host "$url")"
+    if is_local_host "$(url_host "$url")"; then
+        args+=(--insecure)
+    fi
+    for path in /robots.txt /favicon.ico /; do
+        code="$(curl "${args[@]}" "${origin}${path}" </dev/null)" || true
+        if [[ "$code" == "401" ]]; then
+            printf '%s' "$path"
+            return
+        fi
+    done
+}
+
+sign_in_url() {
+    local url="$1" path="$2" scheme host user password
+    scheme="${url%%://*}"
+    host="$(url_host "$url")"
+    user="$(encode_uri "${AUTH%%:*}")"
+    password="$(encode_uri "${AUTH#*:}")"
+    printf '%s://%s:%s@%s%s' "$scheme" "$user" "$password" "$host" "$path"
+}
+
+wait_for_chrome_port() {
+    for _ in $(seq 1 100); do
+        if [[ -s "${PROFILE_DIR}/DevToolsActivePort" ]]; then
+            CHROME_PORT="$(sed -n 1p "${PROFILE_DIR}/DevToolsActivePort")"
+            [[ -n "$CHROME_PORT" ]] && return
+        fi
+        sleep 0.2
+    done
+    fail "Chrome did not start."
+}
+
+finish_sign_in() {
+    local path="$1" tab_id=""
+    for _ in $(seq 1 150); do
+        tab_id="$(curl --silent --max-time 2 "http://127.0.0.1:${CHROME_PORT}/json/list" \
+            | jq -r --arg path "$path" 'map(select(.type == "page" and (.url | startswith("http")) and (.url | endswith($path)) and (.title != ""))) | .[0].id // empty' 2>/dev/null)" || true
+        if [[ -n "$tab_id" ]]; then
+            curl --silent --max-time 5 --request PUT --output /dev/null "http://127.0.0.1:${CHROME_PORT}/json/new?about:blank" || true
+            curl --silent --max-time 5 --output /dev/null "http://127.0.0.1:${CHROME_PORT}/json/close/${tab_id}" || true
+            return
+        fi
+        sleep 0.2
+    done
+    fail "Basic auth sign-in did not finish. Check the credentials."
+}
+
+start_chrome() {
+    local url="$1" start_page="about:blank" sign_in_path="" args
+    PROFILE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/lighthouse-chrome.XXXXXX")"
+    args=("${CHROME_FLAGS[@]}" ${EXTRA_CHROME_FLAGS[@]+"${EXTRA_CHROME_FLAGS[@]}"} --user-data-dir="$PROFILE_DIR" --remote-debugging-port=0)
+    if is_local_host "$(url_host "$url")"; then
+        args+=(--ignore-certificate-errors)
+    fi
+    if [[ -n "$AUTH" ]]; then
+        sign_in_path="$(find_sign_in_path "$url")"
+    fi
+    if [[ -n "$sign_in_path" ]]; then
+        start_page="$(sign_in_url "$url" "$sign_in_path")"
+    fi
+    "$CHROME_BIN" "${args[@]}" "$start_page" >/dev/null 2>&1 &
+    CHROME_PID=$!
+    wait_for_chrome_port
+    if [[ -n "$sign_in_path" ]]; then
+        finish_sign_in "$sign_in_path"
+    fi
+}
+
+warm_up_page() {
+    local url="$1" device="$2" user_agent="$MOBILE_USER_AGENT" args code curl_auth
+    [[ "$WARM_UP" -eq 1 ]] || return 0
+    [[ "$device" == "mobile" ]] || user_agent="$DESKTOP_USER_AGENT"
+    args=(--silent --location --output /dev/null --write-out '%{http_code}' --max-time 120 --user-agent "$user_agent" --header 'Accept: text/html,application/xhtml+xml,image/avif,image/webp,*/*')
+    if is_local_host "$(url_host "$url")"; then
+        args+=(--insecure)
+    fi
+    curl_auth="${AUTH//\\/\\\\}"
+    curl_auth="${curl_auth//\"/\\\"}"
+    if [[ -n "$AUTH" ]]; then
+        code="$(curl "${args[@]}" --config - "$url" <<<"user = \"${curl_auth}\"")" || true
+    else
+        code="$(curl "${args[@]}" "$url" </dev/null)" || true
+    fi
+    case "$code" in
+        401)
+            printf 'Error: %s returned 401. Set LIGHTHOUSE_%s_AUTH with bin/env-local lighthouse or pass --auth.\n' "$url" "$(upper "$ENV_NAME")" >&2
+            return 1
+            ;;
+        000|"")
+            printf 'Error: %s could not be reached.\n' "$url" >&2
+            return 1
+            ;;
+        4*|5*) printf 'Warning: warm-up request returned %s, continuing.\n' "$code" >&2 ;;
+    esac
+}
+
+print_link() {
+    local uri="file://${1// /%20}"
+    if [[ -t 1 ]]; then
+        printf '\033]8;;%s\033\\%s\033]8;;\033\\\n' "$uri" "$uri"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+print_result() {
+    local json="$1"
+    jq -r "${COLOR_ARGS[@]}" "${RATING_FILTER}"' [.categories | to_entries[] | "\(.value.title) \(paint(.value.score; if .value.score == null then "n/a" else (.value.score * 100 | round) end))"] | join("  |  ")' "$json"
+    jq -r "${COLOR_ARGS[@]}" "${RATING_FILTER}"' .audits as $a | [["FCP", "first-contentful-paint"], ["LCP", "largest-contentful-paint"], ["TBT", "total-blocking-time"], ["CLS", "cumulative-layout-shift"], ["SI", "speed-index"]] | map(select($a[.[1]].displayValue) | "\(.[0]) \(paint($a[.[1]].score; $a[.[1]].displayValue))") | join("  |  ") | select(length > 0)' "$json"
+}
+
+paint_score() {
+    jq -rn "${COLOR_ARGS[@]}" --argjson score "$1" "${RATING_FILTER}"' paint($score / 100; $score)'
+}
+
+print_table() {
+    awk -F '\t' '
+        function visible(text) {
+            gsub(/\033\[[0-9;]*m/, "", text)
+            return length(text)
+        }
+        {
+            rows[NR] = $0
+            for (i = 1; i <= NF; i++) {
+                if (visible($i) > widths[i]) {
+                    widths[i] = visible($i)
+                }
+            }
+        }
+        END {
+            for (r = 1; r <= NR; r++) {
+                count = split(rows[r], cells, "\t")
+                line = ""
+                for (i = 1; i <= count; i++) {
+                    line = line cells[i]
+                    if (i < count) {
+                        line = line sprintf("%*s", widths[i] - visible(cells[i]) + 2, "")
+                    }
+                }
+                print line
+            }
+        }
+    '
+}
+
+run_device() {
+    local url="$1" device="$2" run base stamp host slug json error args scores=() median
+    host="$(url_host "$url")"
+    host="${host%%:*}"
+    slug="$(page_slug "$url")"
+    LAST_JSON=""
+    LAST_HTML=""
+    warm_up_page "$url" "$device" || {
+        FAILED=1
+        printf '\n'
+        return 0
+    }
+
+    for run in $(seq 1 "$RUNS"); do
+        stamp="$(date +%Y%m%d-%H%M%S)"
+        base="${OUTPUT_DIR}/${stamp}_${ENV_NAME}_${host}_${slug}_${device}"
+        [[ "$RUNS" -eq 1 ]] || base="${base}_run${run}"
+        json="${base}.report.json"
+
+        printf '==> %s, %s, %s (run %d of %d)\n' "$url" "$ENV_NAME" "$device" "$run" "$RUNS"
+        start_chrome "$url"
+        args=("$url" "--port=${CHROME_PORT}" --quiet --output=html --output=json "--output-path=${base}")
+        [[ "$device" == "mobile" ]] || args+=(--preset=desktop)
+        [[ -z "$CATEGORIES" ]] || args+=("--only-categories=${CATEGORIES}")
+        args+=(${PASS_ARGS[@]+"${PASS_ARGS[@]}"})
+        npx --yes --loglevel=silent "lighthouse@${LIGHTHOUSE_VERSION}" "${args[@]}" </dev/null || FAILED=1
+        stop_chrome
+
+        if [[ ! -s "$json" ]]; then
+            printf 'No report was written for this run.\n\n' >&2
+            FAILED=1
+            continue
+        fi
+        error="$(jq -r '.runtimeError.message // empty' "$json")"
+        if [[ -n "$error" ]]; then
+            printf 'Lighthouse error: %s\n' "$error" >&2
+            FAILED=1
+        fi
+        print_result "$json"
+        print_link "${base}.report.html"
+        printf '\n'
+        LAST_HTML="${base}.report.html"
+        LAST_JSON="$json"
+        scores+=("$(jq -r '(((.categories.performance // (.categories | to_entries[0].value)).score // 0) * 100 | round)' "$json")	${base}.report.html")
+    done
+
+    if [[ "$RUNS" -gt 1 && ${#scores[@]} -gt 0 ]]; then
+        median="$(printf '%s\n' "${scores[@]}" | sort -n | sed -n "$(((${#scores[@]} + 1) / 2))p")"
+        LAST_HTML="${median#*	}"
+        LAST_JSON="${LAST_HTML%.html}.json"
+        printf 'Median score (%s): %s\n' "$device" "$(paint_score "${median%%	*}")"
+        printf '\n'
+    fi
+
+    if [[ "$OPEN_REPORT" -eq 1 && -n "$LAST_HTML" ]]; then
+        open "$LAST_HTML" 2>/dev/null || xdg-open "$LAST_HTML" 2>/dev/null || true
+    fi
+}
+
+matches_type_filter() {
+    [[ -z "$TYPE_FILTER" ]] && return 0
+    case ",${TYPE_FILTER}," in
+        *",$1,"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+load_pages() {
+    local name="lighthouse.pages.${ENV_NAME}.csv" relative store type path base line=0 target_url=""
+    relative="env/local/${name}"
+    [[ -f "${PROJECT_ROOT}/${relative}" || ! -f "${PROJECT_ROOT}/env/${name}" ]] || relative="env/${name}"
+    [[ -f "${PROJECT_ROOT}/${relative}" ]] || fail "Page list not found: ${relative}. Create it with the columns store,type,path."
+    load_targets
+    if [[ -n "$TARGET" ]]; then
+        target_url="$(find_target_url "$TARGET")" || fail "Unknown store or website code on ${ENV_NAME}: ${TARGET}"
+    fi
+    while IFS=, read -r store type path || [[ -n "$store" ]]; do
+        line=$((line + 1))
+        path="${path%$'\r'}"
+        [[ -n "$store" && "$store" != "store" ]] || continue
+        [[ -n "$type" && -n "$path" ]] || fail "${relative} line ${line}: expected store,type,path."
+        base="$(find_target_url "$store")" || fail "${relative} line ${line}: unknown store ${store}."
+        [[ -z "$target_url" || "$base" == "$target_url" ]] || continue
+        matches_type_filter "$type" || continue
+        PAGE_STORES+=("$store")
+        PAGE_TYPES+=("$type")
+        PAGE_URLS+=("${base%/}/${path#/}")
+    done <"${PROJECT_ROOT}/${relative}"
+    [[ ${#PAGE_URLS[@]} -gt 0 ]] || fail "No pages match in ${relative}."
+}
+
+record_summary() {
+    local store="$1" type="$2" device="$3" url="$4" source='{}' report="" fallback="Page could not be tested" row
+    local args=(--arg store "$store" --arg type "$type" --arg device "$device" --arg url "$url")
+    if [[ -n "$LAST_JSON" && -s "$LAST_JSON" ]]; then
+        source="$(cat "$LAST_JSON")"
+        report="$(basename "${LAST_JSON%.json}.html")"
+        fallback=""
+    fi
+    args+=(--arg report "$report" --arg fallback "$fallback")
+    printf '%s' "$source" | jq -r "${args[@]}" "${SUMMARY_COLUMNS} | @csv" >>"$SUMMARY_FILE"
+    row="$(printf '%s' "$source" | jq -r "${args[@]}" "${COLOR_ARGS[@]}" "${RATING_FILTER} ${SUMMARY_COLUMNS}"' as $row | [$row[0], $row[1], $row[2], paint(.categories.performance.score; $row[4]), paint(.categories.accessibility.score; $row[5]), paint(.categories["best-practices"].score; $row[6]), paint(.categories.seo.score; $row[7]), paint(.categories["agentic-browsing"].score; $row[8]), paint(.audits["largest-contentful-paint"].score; $row[10]), paint(.audits["total-blocking-time"].score; $row[11]), paint(.audits["cumulative-layout-shift"].score; $row[12]), (if $row[15] == "" then "ok" else "ERROR" end), $row[3]] | map(if . == "" then "-" else . end) | @tsv')"
+    SUMMARY_TABLE="${SUMMARY_TABLE}${row}"$'\n'
+}
+
+run_pages() {
+    local index device devices=("$DEVICE") total current=0
+    [[ "$DEVICE" != "both" ]] || devices=(mobile desktop)
+    total=$((${#PAGE_URLS[@]} * ${#devices[@]}))
+    SUMMARY_FILE="${OUTPUT_DIR}/$(date +%Y%m%d-%H%M%S)_${ENV_NAME}_pages_summary.csv"
+    printf 'store,type,device,url,performance,accessibility,best_practices,seo,agentic_browsing,fcp_ms,lcp_ms,tbt_ms,cls,speed_index_ms,report,error\n' >"$SUMMARY_FILE"
+    SUMMARY_TABLE=$'Store\tType\tDevice\tPerf\tA11y\tBP\tSEO\tAgentic\tLCP ms\tTBT ms\tCLS\tStatus\tURL\n'
+
+    for index in "${!PAGE_URLS[@]}"; do
+        for device in "${devices[@]}"; do
+            current=$((current + 1))
+            printf '[%d/%d] %s %s\n' "$current" "$total" "${PAGE_STORES[$index]}" "${PAGE_TYPES[$index]}"
+            run_device "${PAGE_URLS[$index]}" "$device"
+            record_summary "${PAGE_STORES[$index]}" "${PAGE_TYPES[$index]}" "$device" "${PAGE_URLS[$index]}"
+        done
+    done
+
+    printf '%s' "$SUMMARY_TABLE" | print_table
+    printf '\n'
+    print_link "$SUMMARY_FILE"
+    printf '\n'
+}
+
+main() {
+    local auth_variable
+    cd "$PROJECT_ROOT"
+    parse_arguments "$@"
+    setup_colors
+    require_command npx
+    require_command jq
+    require_command curl
+
+    load_env lighthouse
+    LIGHTHOUSE_VERSION="${LIGHTHOUSE_VERSION:-13.8.0}"
+
+    if [[ "$PAGES" -eq 1 ]]; then
+        [[ -n "$ENV_NAME" ]] || ENV_NAME="local"
+        load_pages
+    else
+        resolve_url
+    fi
+
+    if [[ -z "$AUTH" ]]; then
+        auth_variable="LIGHTHOUSE_$(upper "$ENV_NAME")_AUTH"
+        AUTH="${!auth_variable:-}"
+    fi
+    [[ -z "$AUTH" || "$AUTH" == *:* ]] || fail "Basic auth must look like user:password."
+
+    find_chrome
+    mkdir -p "$OUTPUT_DIR"
+
+    if [[ "$PAGES" -eq 1 ]]; then
+        run_pages
+    elif [[ "$DEVICE" == "both" ]]; then
+        run_device "$RESOLVED_URL" mobile
+        run_device "$RESOLVED_URL" desktop
+    else
+        run_device "$RESOLVED_URL" "$DEVICE"
+    fi
+
+    return "$FAILED"
+}
+
+trap stop_chrome EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+main "$@"

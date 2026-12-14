@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_NAME="$(basename "$0")"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+
+# shellcheck source=../lib/env.sh
+. "${PROJECT_ROOT}/lib/env.sh"
+# shellcheck source=../lib/domain.sh
+. "${PROJECT_ROOT}/lib/domain.sh"
+
+HOSTS=()
+PIDS=()
+IP=""
+INTERFACE=""
+PORT=""
+
+usage() {
+    cat <<USAGE
+Usage: ${SCRIPT_NAME} [options] [host.local ...]
+
+Publishes the local store hostnames on the Wi-Fi network (mDNS / Bonjour),
+so phones and tablets on the same network can open them. Press Ctrl+C to stop.
+
+Hosts come from the arguments or MDNS_HOSTS (run bin/env-local mdns to set it).
+Without them, the main domain of the store and the domains of
+bin/setup-websites are used, if they end with .local.
+
+Options:
+  -i, --ip IP              Use this IP instead of the detected one
+  -n, --interface NAME     Detect the IP of this interface, e.g. en0
+  -p, --port PORT          Port to announce (default: MDNS_PORT or 443)
+  -h, --help               Show this help
+
+Examples:
+  bin/mdns
+  bin/mdns magento.local
+  bin/mdns --interface en1
+USAGE
+}
+
+fail() {
+    printf 'Error: %s\n' "$1" >&2
+    exit 1
+}
+
+require_value() {
+    [[ $# -ge 2 && -n "$2" ]] || fail "Option $1 needs a value."
+}
+
+parse_arguments() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -i|--ip) require_value "$@"; IP="$2"; shift 2 ;;
+            -n|--interface) require_value "$@"; INTERFACE="$2"; shift 2 ;;
+            -p|--port) require_value "$@"; PORT="$2"; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            -*) fail "Unknown option: $1" ;;
+            *) HOSTS+=("$1"); shift ;;
+        esac
+    done
+}
+
+load_config() {
+    local host
+    load_env mdns
+    [[ -n "$IP" ]] || IP="${MDNS_IP:-}"
+    [[ -n "$INTERFACE" ]] || INTERFACE="${MDNS_INTERFACE:-}"
+    [[ -n "$PORT" ]] || PORT="${MDNS_PORT:-443}"
+    if [[ ${#HOSTS[@]} -eq 0 ]]; then
+        for host in ${MDNS_HOSTS:-}; do
+            HOSTS+=("$host")
+        done
+    fi
+    if [[ ${#HOSTS[@]} -eq 0 ]]; then
+        while read -r host; do
+            [[ "$host" != *.local ]] || HOSTS+=("$host")
+        done < <({ main_domain || true; listed_domains; } | sort -u)
+    fi
+    [[ ${#HOSTS[@]} -gt 0 ]] || fail "No domain ending with .local was found. Pass it as an argument or run bin/env-local mdns and set MDNS_HOSTS."
+    [[ "$PORT" =~ ^[0-9]+$ ]] || fail "Port must be a number."
+}
+
+default_interface() {
+    route -n get default 2>/dev/null | awk '/interface:/ { print $2; exit }'
+}
+
+detect_ip() {
+    local candidate
+    [[ -z "$IP" ]] || return 0
+    [[ -n "$INTERFACE" ]] || INTERFACE="$(default_interface)"
+    for candidate in "$INTERFACE" en0 en1; do
+        [[ -n "$candidate" ]] || continue
+        IP="$(ipconfig getifaddr "$candidate" 2>/dev/null || true)"
+        if [[ -n "$IP" ]]; then
+            INTERFACE="$candidate"
+            return 0
+        fi
+    done
+    fail "Could not detect the IP address. Are you connected to Wi-Fi? Use --ip or --interface."
+}
+
+validate_hosts() {
+    local host
+    for host in "${HOSTS[@]}"; do
+        [[ "$host" == *.local ]] || fail "Host must end with .local for mDNS: ${host}"
+    done
+}
+
+request_status() {
+    local host="$1" address="$2" scheme="https"
+    [[ "$PORT" != "80" ]] || scheme="http"
+    curl --silent --insecure --output /dev/null --write-out '%{http_code}' --max-time 10 \
+        --resolve "${host}:${PORT}:${address}" "${scheme}://${host}:${PORT}/" </dev/null || true
+}
+
+check_host() {
+    local host="$1" code
+    code="$(request_status "$host" "$IP")"
+    case "$code" in
+        000)
+            if [[ "$(request_status "$host" 127.0.0.1)" == "000" ]]; then
+                printf '  Warning: %s does not answer on port %s. Is the store running?\n' "$host" "$PORT" >&2
+            else
+                printf '  Warning: %s works on this Mac, but not from the network.\n' "$host" >&2
+                printf '  In Docker Desktop, open Settings > Advanced and turn on\n' >&2
+                printf '  "Allow privileged port forwarding to external machines".\n' >&2
+            fi
+            ;;
+        5*) printf '  Warning: %s answered with %s.\n' "$host" "$code" >&2 ;;
+    esac
+}
+
+stop_all() {
+    local pid
+    trap - INT TERM EXIT
+    for pid in ${PIDS[@]+"${PIDS[@]}"}; do
+        kill "$pid" 2>/dev/null || true
+    done
+    wait 2>/dev/null || true
+    printf '\nStopped. Hosts are no longer published.\n'
+}
+
+publish() {
+    local host name url_port=""
+    [[ "$PORT" == "443" || "$PORT" == "80" ]] || url_port=":${PORT}"
+    printf 'Publishing on %s (%s), port %s:\n' "$IP" "${INTERFACE:-manual}" "$PORT"
+    for host in "${HOSTS[@]}"; do
+        name="${host%.local}"
+        dns-sd -P "$name" _http._tcp local "$PORT" "$host" "$IP" >/dev/null 2>&1 &
+        PIDS+=("$!")
+        if [[ "$PORT" == "80" ]]; then
+            printf '  http://%s%s/\n' "$host" "$url_port"
+        else
+            printf '  https://%s%s/\n' "$host" "$url_port"
+        fi
+        check_host "$host"
+    done
+    printf '\nOpen the URLs on a phone or tablet on the same Wi-Fi network. Press Ctrl+C to stop.\n'
+}
+
+main() {
+    cd "$PROJECT_ROOT"
+    parse_arguments "$@"
+    command -v dns-sd >/dev/null 2>&1 || fail "dns-sd not found. This command works on macOS only."
+    command -v curl >/dev/null 2>&1 || fail "curl not found."
+    load_config
+    validate_hosts
+    detect_ip
+    trap stop_all INT TERM EXIT
+    publish
+    wait
+}
+
+main "$@"

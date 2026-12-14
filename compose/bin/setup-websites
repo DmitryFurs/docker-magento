@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=../lib/domain.sh
+. "$(dirname "$0")/../lib/domain.sh"
+
 LIST_FILE=websites.tsv
 COMPOSE_FILE=compose.websites.yaml
 NGINX_DIR=nginx
@@ -140,22 +143,6 @@ validate_codes() {
     fi
     exit 1
   done
-}
-
-stored_config() {
-  bin/n98-magerun2 config:store:get "$1" --format=csv </dev/null 2>/dev/null | tr -d '\r' | grep "^$1," || true
-}
-
-find_main_domain() {
-  local url
-  url="$(bin/clinotty bin/magento config:show web/secure/base_url </dev/null 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
-  if [[ "$url" != http*://* ]]; then
-    url="$(stored_config web/secure/base_url | awk -F, '$2 == "default" { print $4 }')"
-  fi
-  MAIN_DOMAIN="${url#*://}"
-  MAIN_DOMAIN="${MAIN_DOMAIN%%[/:]*}"
-  [[ "$url" == http*://* && "$MAIN_DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] \
-    || die "Could not read the main domain from web/secure/base_url. Set it first with bin/setup-domain-config."
 }
 
 scope_id() {
@@ -382,7 +369,7 @@ command_add() {
   require_containers
   require_no_custom_mapping
   validate_codes
-  find_main_domain
+  MAIN_DOMAIN="$(main_domain)" || die "Could not read the main domain from web/secure/base_url. Set it first with bin/setup-domain-config."
   save_list
   write_nginx_files
   setup_hosts
@@ -408,7 +395,7 @@ command_remove() {
     [ -n "$(find_domain "${removed[0]}")" ] || die "${removed[0]} is not in $LIST_FILE"
   fi
   require_containers
-  find_main_domain
+  MAIN_DOMAIN="$(main_domain)" || die "Could not read the main domain from web/secure/base_url. Set it first with bin/setup-domain-config."
 
   for ((i = 0; i < ${#removed[@]}; i++)); do
     index="$(find_domain "${removed[$i]}")"
@@ -439,7 +426,7 @@ command_apply() {
   require_containers
   require_no_custom_mapping
   validate_codes
-  find_main_domain
+  MAIN_DOMAIN="$(main_domain)" || die "Could not read the main domain from web/secure/base_url. Set it first with bin/setup-domain-config."
   write_nginx_files
   setup_hosts
   setup_base_urls

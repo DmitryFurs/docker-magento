@@ -328,7 +328,7 @@ Both layers load everywhere:
 
 Variables already exported in your shell do **not** win — the files are the source of truth, so a stray `MYSQL_PASSWORD` in your environment can never silently change what `bin/mysql` connects with. (`bin/check-update` is the one exception, and documents its own `DOCKER_MAGENTO_*` precedence.)
 
-Some env files exist only locally — `hyva.env`, for instance, holds a license key that was never part of the repo. Put those straight into `env/local/`. If `bin/update` finds one sitting in `env/`, it moves it into `env/local/` for you rather than deleting it.
+Some env files exist only locally — `hyva.env`, for instance, holds a license key that was never part of the repo. Put those straight into `env/local/`. If `bin/update` finds one sitting in `env/`, it moves it into `env/local/` for you rather than deleting it. The same goes for any other extra file, such as the page lists of `bin/lighthouse`.
 
 ### Keeping project-specific helpers across updates
 
@@ -403,9 +403,11 @@ bin/detect-versions
 - `bin/grunt`: Run the grunt binary. Ex. `bin/grunt exec`
 - `bin/init`: Initialize development environment with sample data and dev-related modules.
 - `bin/install-php-extensions`: Install PHP extension in the container. Ex. `bin/install-php-extensions sourceguardian`
+- `bin/lighthouse`: Run Lighthouse for a store, a URL or a list of pages. See [Lighthouse](#lighthouse). Ex. `bin/lighthouse default -d both`
 - `bin/log`: Monitor the Magento log files. Pass no params to tail all files. Ex. `bin/log debug.log`
 - `bin/magento`: Run the Magento CLI. Ex: `bin/magento cache:flush`
 - `bin/magento-version`: Determine the Magento version installed in the current environment.
+- `bin/mdns`: Publish the `.local` domains of the store on your network, to open them on a phone or tablet (macOS only). See [Testing on a phone or tablet](#testing-on-a-phone-or-tablet). Ex. `bin/mdns`
 - `bin/mftf`: Run the Magento MFTF. Ex: `bin/mftf build:project`
 - `bin/mysql`: Run the MySQL CLI with database config from `env/db.env` (plus `env/local/db.env`). Use `--db <name>` to connect to a specific database. Ex. `bin/mysql -e "EXPLAIN core_config_data"` or `bin/mysql --db other_db < magento.sql`
 - `bin/mysql-import`: Import a dump into the database container, cleaned with `bin/mysql-prepare`. Shows progress if [pv](https://www.ivarch.com/programs/pv.shtml) is installed. Ex. `bin/mysql-import dump.sql.gz` or `bin/mysql-import dump.sql.gz --db testdb`
@@ -873,6 +875,45 @@ services:
 ```
 
 The nginx `map` approach is simpler and provider-agnostic; the `magento-vars.php` approach is worth the extra setup only if you specifically need to match Adobe Commerce Cloud's request lifecycle.
+
+### Lighthouse
+
+`bin/lighthouse` runs [Lighthouse](https://developer.chrome.com/docs/lighthouse) on your host and writes the reports to `src/var/lighthouse`. It needs Chrome, Node.js and `jq`.
+
+```bash
+bin/lighthouse                              # choose a local store
+bin/lighthouse default -p /women.html -d both
+bin/lighthouse https://www.example.com/ -n 3
+```
+
+To test other environments, run `bin/env-local lighthouse` and add their stores as `code=url`, separated by spaces. `LIVE` can be any name, used with `-e live`:
+
+```bash
+LIGHTHOUSE_LIVE_STORES="default=https://www.example.com/ en=https://en.example.com/"
+LIGHTHOUSE_STAGING_STORES="default=https://staging.example.com/"
+LIGHTHOUSE_STAGING_AUTH="user:password"
+```
+
+To test a list of pages with `bin/lighthouse --pages -e live`, create `env/local/lighthouse.pages.live.csv` (`lighthouse.pages.local.csv` for the local store). You can commit these lists:
+
+```csv
+store,type,path
+default,home,/
+default,category,/women.html
+```
+
+### Testing on a phone or tablet
+
+Run `bin/mdns` on macOS and keep it open. It publishes the domains of the store on your network, so other devices on the same Wi-Fi can open them. Only domains ending with `.local` work.
+
+By default, Docker Desktop only opens ports 80 and 443 to your own Mac. To reach the store from other devices, turn on **Allow privileged port forwarding to external machines** in Settings > Advanced (Docker Desktop 4.97 or later). Other devices on the network can then open the store whenever it runs, so turn it off on networks you don't trust.
+
+The device doesn't know your local certificate authority, so it shows a certificate warning. To trust it, send the certificate which `bin/setup-ssl-ca` saves in the project root to the device and install it:
+
+- **iOS**: install the profile in Settings, then turn it on under General > About > Certificate Trust Settings.
+- **Android**: install it as a CA certificate in the security settings.
+
+Only do this on your own test devices.
 
 ### Blackfire.io
 

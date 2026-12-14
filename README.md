@@ -426,7 +426,7 @@ bin/detect-versions
 - `bin/restart`: Stop and then start all containers.
 - `bin/root`: Run any CLI command as root without going into the bash prompt. Ex `bin/root apt-get install nano`
 - `bin/rootnotty`: Run any CLI command as root with no TTY. Ex `bin/rootnotty chown -R app:app /var/www/html`
-- `bin/setup`: Run the Magento setup process to install Magento from the source code, with optional domain name. Defaults to `magento.test`. Ex. `bin/setup magento.test`
+- `bin/setup`: Run the Magento setup process to install Magento from the source code, with optional domain name. Defaults to `magento.test`. Stops if `src/` already contains a project, because it replaces that folder; add `--force` to reinstall from scratch. Ex. `bin/setup magento.test`
 - `bin/setup-composer-auth`: Setup authentication credentials for Composer.
 - `bin/setup-domain`: Setup Magento domain name. Ex: `bin/setup-domain magento.test`
 - `bin/setup-domain-config`: Set the secure and unsecure base URLs, without changing `/etc/hosts` or the SSL certificate. Useful after a database import. Defaults to `MAGENTO_DOMAIN` from the env files. Ex. `bin/setup-domain-config magento.test`

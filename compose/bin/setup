@@ -1,5 +1,23 @@
 #!/usr/bin/env bash
 set -o errexit
+
+FORCE=0
+ARGS=()
+for arg in "$@"; do
+  if [ "$arg" == "--force" ]; then
+    FORCE=1
+  else
+    ARGS+=("$arg")
+  fi
+done
+set -- ${ARGS[@]+"${ARGS[@]}"}
+
+if [ "$FORCE" -eq 0 ] && { [ -e src/.git ] || [ -f src/app/etc/env.php ]; }; then
+  echo "src/ already contains a project, and bin/setup would delete it." >&2
+  echo "Run 'bin/setup --force [domain]' if you really want to reinstall from scratch." >&2
+  exit 1
+fi
+
 # shellcheck source=../lib/env.sh
 . "$(dirname "$0")/../lib/env.sh"
 load_env magento
@@ -62,7 +80,7 @@ bin/clinotty bin/magento cron:install
 echo "Turning on developer mode..."
 bin/clinotty bin/magento deploy:mode:set developer
 
-cp -r .vscode src/
+cp -R .vscode src/
 
 echo "Seeding src/.mcp.json for AI coding tools..."
 bin/setup-mcp || true

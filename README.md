@@ -35,17 +35,19 @@ View Dockerfiles for the latest tags:
   - [`1.24`, `1.24-1`](images/nginx/1.24)
   - [`1.26`, `1.26-0`](images/nginx/1.26)
   - [`1.28`, `1.28-0`](images/nginx/1.28)
+  - [`1.30`, `1.30-0`](images/nginx/1.30)
 - [markoshust/magento-php (Docker Hub)](https://hub.docker.com/r/markoshust/magento-php/)
-  - [`8.1-fpm`, `8.1-fpm-9`](images/php/8.1) · [`8.1-fpm-xdebug`, `8.1-fpm-xdebug-9`](images/php/8.1)
-  - [`8.2-fpm`, `8.2-fpm-9`](images/php/8.2) · [`8.2-fpm-xdebug`, `8.2-fpm-xdebug-9`](images/php/8.2)
-  - [`8.3-fpm`, `8.3-fpm-7`](images/php/8.3) · [`8.3-fpm-xdebug`, `8.3-fpm-xdebug-7`](images/php/8.3)
-  - [`8.4-fpm`, `8.4-fpm-2`](images/php/8.4) · [`8.4-fpm-xdebug`, `8.4-fpm-xdebug-2`](images/php/8.4)
-  - [`8.5-fpm`, `8.5-fpm-0`](images/php/8.5) · [`8.5-fpm-xdebug`, `8.5-fpm-xdebug-0`](images/php/8.5)
+  - [`8.2-fpm`, `8.2-fpm-11`](images/php/8.2) · [`8.2-fpm-xdebug`, `8.2-fpm-xdebug-11`](images/php/8.2)
+  - [`8.3-fpm`, `8.3-fpm-9`](images/php/8.3) · [`8.3-fpm-xdebug`, `8.3-fpm-xdebug-9`](images/php/8.3)
+  - [`8.4-fpm`, `8.4-fpm-4`](images/php/8.4) · [`8.4-fpm-xdebug`, `8.4-fpm-xdebug-4`](images/php/8.4)
+  - [`8.5-fpm`, `8.5-fpm-2`](images/php/8.5) · [`8.5-fpm-xdebug`, `8.5-fpm-xdebug-2`](images/php/8.5)
+  - [`8.6-fpm`, `8.6-fpm-1`](images/php/8.6) · [`8.6-fpm-xdebug`, `8.6-fpm-xdebug-1`](images/php/8.6)
+    - PHP 8.6 is for early testing only: no Magento or Mage-OS release supports it yet, so `bin/detect-versions` never selects it. It is a thread-safe (ZTS) build, does not include swoole, and uses pre-release builds of Xdebug (3.6.0alpha1), phpredis (6.4.0RC2), imagick and SPX. To try it, set the `phpfpm` and `phpfpm-xdebug` images in `compose.override.yaml`.
 - [markoshust/magento-opensearch (Docker Hub)](https://hub.docker.com/r/markoshust/magento-opensearch/)
   - [`1.2`, `1.2-0`](images/opensearch/1.2)
   - [`2.5`, `2.5-1`](images/opensearch/2.5)
   - [`2.12`, `2.12-0`](images/opensearch/2.12)
-  - [`3`, `3-0`](images/opensearch/3)
+  - [`3`, `3-1`](images/opensearch/3)
 - [markoshust/magento-elasticsearch (Docker Hub)](https://hub.docker.com/r/markoshust/magento-elasticsearch/)
   - [`7.16`, `7.16-0`](images/elasticsearch/7.16)
   - [`7.17`, `7.17-1`](images/elasticsearch/7.17)
@@ -61,6 +63,10 @@ View Dockerfiles for the latest tags:
   - [`3.13`, `3.13-0`](images/rabbitmq/3.13)
   - [`4.1`, `4.1-0`](images/rabbitmq/4.1)
   - [`4.2`, `4.2-0`](images/rabbitmq/4.2)
+  - [`4.3`, `4.3-0`](images/rabbitmq/4.3)
+- [markoshust/magento-varnish (Docker Hub)](https://hub.docker.com/r/markoshust/magento-varnish/)
+  - [`7.7`, `7.7-0`](images/varnish/7.7)
+  - [`8.0`, `8.0-0`](images/varnish/8.0)
 - [markoshust/ssh (Docker Hub)](https://hub.docker.com/r/markoshust/magento-ssh/)
   - [`latest`](images/ssh)
 
@@ -72,64 +78,124 @@ This course is sponsored by <a href="https://m.academy" target="_blank">M.academ
 
 A free screencast course is available (which was fully refreshed in December 2021), which details the basic usage of this project:
 
-<a href="https://m.academy/courses/set-up-magento-2-development-environment-docker" target="_blank">
-<img src="docs/set-up-magento-2-development-environment-docker-og.png" alt="Set Up a Magento 2 Development Environment with Docker" width="400"><br/>
-Set Up a Magento 2 Development Environment with Docker
+<a href="https://m.academy/courses/magento-2-development-environment-docker/" target="_blank">
+<img src="docs/magento-2-development-environment-docker-og.png" alt="Magento 2 Development Environment with Docker" width="400"><br/>
+Magento 2 Development Environment with Docker
 </a>
 
 ### Course Curriculum
 
 #### Intro
 
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/36738848" target="_blank">Quick hi & welcome from Mark!</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/36738860" target="_blank">About the course format</a>
+<table>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/meet-instructor-course-docker/" target="_blank"><img src="https://image.mux.com/Iz5ChvUVCWQ2UQBdZn5XSW02utamqadbos3uEDWJRs6w/thumbnail.jpg?time=22&width=400&quality=80" alt="Meet your instructor and course" width="240"></a><br/><a href="https://m.academy/lessons/meet-instructor-course-docker/" target="_blank">Meet your instructor and course</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/understand-course-format-docker/" target="_blank">Understand the course format</a></td>
+</tr>
+</table>
 
-#### Initial Project Setup
+#### Initial project setup
 
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9205849" target="_blank">Install Docker Desktop & configure preferences</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/8974570" target="_blank">Set up Magento with the automated onelinesetup script</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9064259" target="_blank">Set up Magento manually from a custom Git branch</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9283467" target="_blank">Set up Docker for an existing Magento project</a>
+<table>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/install-desktop-configure-preferences-docker/" target="_blank"><img src="https://image.mux.com/zYwIi00ZGVA6nFIZAE1RIQ4cHbWSvRq15N02K1rVhHeFc/thumbnail.jpg?time=105&width=400&quality=80" alt="Install Docker Desktop and configure preferences" width="240"></a><br/><a href="https://m.academy/lessons/install-desktop-configure-preferences-docker/" target="_blank">Install Docker Desktop and configure preferences</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/set-up-magento-automated-onelinesetup-script-docker/" target="_blank"><img src="https://image.mux.com/VSWcOfJDYTIXM008gAbMeHahzDQU9TSogfx01auv02MmpE/thumbnail.jpg?time=226&width=400&quality=80" alt="Set up Magento with the automated onelinesetup script" width="240"></a><br/><a href="https://m.academy/lessons/set-up-magento-automated-onelinesetup-script-docker/" target="_blank">Set up Magento with the automated onelinesetup script</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/set-up-magento-manually-from-custom-git-branch-docker/" target="_blank"><img src="https://image.mux.com/TlT00Tv1aNwNNNrnn2IV02e005EXsGYqnN01CCY02NFDqlbc/thumbnail.jpg?time=226&width=400&quality=80" alt="Set up Magento manually from a custom Git branch" width="240"></a><br/><a href="https://m.academy/lessons/set-up-magento-manually-from-custom-git-branch-docker/" target="_blank">Set up Magento manually from a custom Git branch</a></td>
+</tr>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/set-up-existing-magento-project-docker/" target="_blank"><img src="https://image.mux.com/AZ4ycBHWCVHEQL84pca13uNGvnyT4wFZ4kFIsy8Cp7A/thumbnail.jpg?time=240&width=400&quality=80" alt="Set up Docker for an existing Magento project" width="240"></a><br/><a href="https://m.academy/lessons/set-up-existing-magento-project-docker/" target="_blank">Set up Docker for an existing Magento project</a></td>
+</tr>
+</table>
 
-#### The Basics of docker-magento
+#### The basics of docker-magento
 
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9064258" target="_blank">Execute docker-magento helper scripts</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9331008" target="_blank">Start, stop, restart and check container status</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9064269" target="_blank">Execute bin/magento and composer within Docker containers</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/36150902" target="_blank">Install Magento sample data</a>
+<table>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/execute-magento-helper-scripts-docker/" target="_blank"><img src="https://image.mux.com/C02TpQWbuXvyy4VJKis02deOF01Pj01aeKo3CxiSctAzF2U/thumbnail.jpg?time=102&width=400&quality=80" alt="Execute docker-magento helper scripts" width="240"></a><br/><a href="https://m.academy/lessons/execute-magento-helper-scripts-docker/" target="_blank">Execute docker-magento helper scripts</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/start-stop-restart-check-container-status-docker/" target="_blank"><img src="https://image.mux.com/Mp2VNohzPhovnxbL01b9vH6uT3F01CBTh8Lti8bV402fGo/thumbnail.jpg?time=53&width=400&quality=80" alt="Start, stop, restart, and check container status" width="240"></a><br/><a href="https://m.academy/lessons/start-stop-restart-check-container-status-docker/" target="_blank">Start, stop, restart, and check container status</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/execute-bin-magento-composer-within-containers-docker/" target="_blank"><img src="https://image.mux.com/0194T7F00sWnvgVfhsvnuz4JeP6PnRcmlVppzx00a7ducE/thumbnail.jpg?time=58&width=400&quality=80" alt="Execute bin/magento and Composer within Docker containers" width="240"></a><br/><a href="https://m.academy/lessons/execute-bin-magento-composer-within-containers-docker/" target="_blank">Execute bin/magento and Composer within Docker containers</a></td>
+</tr>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/install-magento-sample-data-docker/" target="_blank"><img src="https://image.mux.com/BwIy8jYvrcILjFdacmw01mUPCXgj01uzm2nJcGQ7LAUak/thumbnail.jpg?time=45&width=400&quality=80" alt="Install Magento sample data" width="240"></a><br/><a href="https://m.academy/lessons/install-magento-sample-data-docker/" target="_blank">Install Magento sample data</a></td>
+</tr>
+</table>
 
-#### Docker Filesystem & Data Volumes
+#### Docker filesystem & data volumes
 
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9064334" target="_blank">Understand Docker volumes & host bind mounts</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9064338" target="_blank">Manage files & folders within Docker containers</a>
+<table>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/understand-volumes-host-bind-mounts-docker/" target="_blank"><img src="https://image.mux.com/QhWFTFvNgbqoiXNxQQvfIJMWpi01o00eEn6AMJcH8xahE/thumbnail.jpg?time=88&width=400&quality=80" alt="Understand Docker volumes and host bind mounts" width="240"></a><br/><a href="https://m.academy/lessons/understand-volumes-host-bind-mounts-docker/" target="_blank">Understand Docker volumes and host bind mounts</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/manage-files-folders-within-containers-docker/" target="_blank"><img src="https://image.mux.com/noyySlTiUkdDlbuHP37Ui4DrBQScK01IMFs64NHhYU7A/thumbnail.jpg?time=121&width=400&quality=80" alt="Manage files and folders within Docker containers" width="240"></a><br/><a href="https://m.academy/lessons/manage-files-folders-within-containers-docker/" target="_blank">Manage files and folders within Docker containers</a></td>
+</tr>
+</table>
 
 #### PhpStorm
 
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9748834" target="_blank">Set up a docker-magento project in PhpStorm</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9763893" target="_blank">Set up the Magento PhpStorm plugin</a>
+<table>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/set-up-magento-project-phpstorm-docker/" target="_blank"><img src="https://image.mux.com/wGpX402APyQjkn3O5E9onBeteEzGsKfgEAR00Rpl004zA00/thumbnail.jpg?time=115&width=400&quality=80" alt="Set up a docker-magento project in PhpStorm and Docker" width="240"></a><br/><a href="https://m.academy/lessons/set-up-magento-project-phpstorm-docker/" target="_blank">Set up a docker-magento project in PhpStorm and Docker</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/set-up-magento-phpstorm-plugin-docker/" target="_blank"><img src="https://image.mux.com/gZPHr9vg00S7UON00676qQjRyxuLevsjKeb8DDZbVVhlI/thumbnail.jpg?time=97&width=400&quality=80" alt="Set up the Magento PhpStorm plugin" width="240"></a><br/><a href="https://m.academy/lessons/set-up-magento-phpstorm-plugin-docker/" target="_blank">Set up the Magento PhpStorm plugin</a></td>
+</tr>
+</table>
 
-#### Code Quality Tools
+#### Code quality tools
 
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/52640115" target="_blank">Configure PHPCS (PHP CodeSniffer) for Magento</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/52642491" target="_blank">Configure PHPCSF (PHP CodeSniffer Fixer) for Magento</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/52643314" target="_blank">Configure PHPMD (PHP Mess Detector) for Magento</a>
+<table>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/configure-phpcs-magento-docker/" target="_blank"><img src="https://image.mux.com/pAZ3J4kwyvSCUXXZOjvz2H8bPzfXFlD9PXT33MhJvGc/thumbnail.jpg?time=73&width=400&quality=80" alt="Configure PHPCS for Magento" width="240"></a><br/><a href="https://m.academy/lessons/configure-phpcs-magento-docker/" target="_blank">Configure PHPCS for Magento</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/configure-phpcsf-magento-docker/" target="_blank"><img src="https://image.mux.com/zibDqiUoV5CsOmVnXXq1t1oTZa89bpyzx00xZbbuBQZo/thumbnail.jpg?time=73&width=400&quality=80" alt="Configure PHPCSF for Magento" width="240"></a><br/><a href="https://m.academy/lessons/configure-phpcsf-magento-docker/" target="_blank">Configure PHPCSF for Magento</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/configure-phpmd-magento-docker/" target="_blank"><img src="https://image.mux.com/KlaX02700eTqe9rDhlcIdPDz023KJDzAtxfepuix81zs5k/thumbnail.jpg?time=78&width=400&quality=80" alt="Configure PHPMD for Magento" width="240"></a><br/><a href="https://m.academy/lessons/configure-phpmd-magento-docker/" target="_blank">Configure PHPMD for Magento</a></td>
+</tr>
+</table>
 
 #### Xdebug
 
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9064478" target="_blank">Install the Xdebug helper browser plugin for Chrome & PhpStorm</a>
-- Trigger Xdebug with the `XDEBUG_SESSION` cookie (set via the Xdebug Helper browser extension) — no CLI toggle needed
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9064615" target="_blank">Configure PhpStorm for Xdebug connections</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9064617" target="_blank">Trigger an Xdebug breakpoint in PhpStorm</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/36677538" target="_blank">Trigger an Xdebug breakpoint for CLI commands in PhpStorm</a>
+<table>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/install-xdebug-helper-browser-plugin-chrome-phpstorm-docker/" target="_blank"><img src="https://image.mux.com/huugRCqa00L7D8Ua6uV7jObMrjhT36vlryNnSBnFyO8A/thumbnail.jpg?time=59&width=400&quality=80" alt="Install the Xdebug helper browser plugin for Chrome and PhpStorm" width="240"></a><br/><a href="https://m.academy/lessons/install-xdebug-helper-browser-plugin-chrome-phpstorm-docker/" target="_blank">Install the Xdebug helper browser plugin for Chrome and PhpStorm</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/configure-phpstorm-xdebug-connections-docker/" target="_blank"><img src="https://image.mux.com/ta4K4uHoR00f9JTLFPLF391bXmj01tDOy9024jByC1PgCI/thumbnail.jpg?time=70&width=400&quality=80" alt="Configure PhpStorm for Xdebug connections" width="240"></a><br/><a href="https://m.academy/lessons/configure-phpstorm-xdebug-connections-docker/" target="_blank">Configure PhpStorm for Xdebug connections</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/trigger-xdebug-breakpoint-phpstorm-docker/" target="_blank"><img src="https://image.mux.com/V02OLZiJfIPrKV01VNhEf02Rxn00FUmaVC016nUoSkYdQrk4/thumbnail.jpg?time=55&width=400&quality=80" alt="Trigger an Xdebug breakpoint in PhpStorm with Docker" width="240"></a><br/><a href="https://m.academy/lessons/trigger-xdebug-breakpoint-phpstorm-docker/" target="_blank">Trigger an Xdebug breakpoint in PhpStorm with Docker</a></td>
+</tr>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/trigger-xdebug-breakpoint-cli-commands-phpstorm-docker/" target="_blank"><img src="https://image.mux.com/h3INelvEFhYvZieGxtqZ9PpgeTlpC1eKBS020201o4q3sM/thumbnail.jpg?time=59&width=400&quality=80" alt="Trigger an Xdebug breakpoint for CLI commands in PhpStorm with Docker" width="240"></a><br/><a href="https://m.academy/lessons/trigger-xdebug-breakpoint-cli-commands-phpstorm-docker/" target="_blank">Trigger an Xdebug breakpoint for CLI commands in PhpStorm with Docker</a></td>
+</tr>
+</table>
 
-#### Customize Server Configurations
+#### Customize server configurations
 
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/36702830" target="_blank">Understand the docker-compose application structure</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/36702861" target="_blank">Increase the PHP memory limit in php.ini</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9064349" target="_blank">Increase the Nginx request timeout in nginx.conf</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/36703258" target="_blank">Increase the MySQL buffer pool size with command or in my.cnf</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/9064350" target="_blank">Install a new PHP extension by building a custom Docker image</a>
-- <a href="https://courses.m.academy/courses/set-up-magento-2-development-environment-docker/lectures/14780970" target="_blank">Configure multi-store instances in Docker with Nginx</a>
+<table>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/understand-compose-application-structure-docker/" target="_blank"><img src="https://image.mux.com/eUVT02qgmxDElsrAhzWuERTJQzSujA16D8XCsg012AxpI/thumbnail.jpg?time=143&width=400&quality=80" alt="Understand the docker-compose application structure" width="240"></a><br/><a href="https://m.academy/lessons/understand-compose-application-structure-docker/" target="_blank">Understand the docker-compose application structure</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/increase-php-memory-limit-php-ini-docker/" target="_blank"><img src="https://image.mux.com/gwBdn2r1bJlo2Eu1YD9J02LoVfpGvw01GQktweG1D84zo/thumbnail.jpg?time=166&width=400&quality=80" alt="Increase the PHP memory limit in php.ini for Docker" width="240"></a><br/><a href="https://m.academy/lessons/increase-php-memory-limit-php-ini-docker/" target="_blank">Increase the PHP memory limit in php.ini for Docker</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/increase-nginx-request-timeout-nginx-conf-docker/" target="_blank"><img src="https://image.mux.com/3kV1ZXGAbrGeXdgQP02M9Yf8In3eNPKM00zD8sHY476Y00/thumbnail.jpg?time=141&width=400&quality=80" alt="Increase the Nginx request timeout in nginx.conf for Docker" width="240"></a><br/><a href="https://m.academy/lessons/increase-nginx-request-timeout-nginx-conf-docker/" target="_blank">Increase the Nginx request timeout in nginx.conf for Docker</a></td>
+</tr>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/increase-mysql-buffer-pool-size-command-or-my-cnf-docker/" target="_blank"><img src="https://image.mux.com/hv4gbjls001huhtXU00U1Y9Yya7bpelxeUW00JXLxMumlk/thumbnail.jpg?time=104&width=400&quality=80" alt="Increase the MySQL buffer pool size with a command or my.cnf" width="240"></a><br/><a href="https://m.academy/lessons/increase-mysql-buffer-pool-size-command-or-my-cnf-docker/" target="_blank">Increase the MySQL buffer pool size with a command or my.cnf</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/install-new-php-extension-by-building-custom-image-docker/" target="_blank"><img src="https://image.mux.com/jz02JrG2cYmqqZuKM01TACLglSG8kacEtUphcae00lLXlk/thumbnail.jpg?time=116&width=400&quality=80" alt="Install a new PHP extension by building a custom Docker image" width="240"></a><br/><a href="https://m.academy/lessons/install-new-php-extension-by-building-custom-image-docker/" target="_blank">Install a new PHP extension by building a custom Docker image</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/configure-multi-store-instances-nginx-docker/" target="_blank"><img src="https://image.mux.com/zBqzMlirT02eOZEDg00d9D023rc5bYgLRh6mFSBPOXb02CE/thumbnail.jpg?time=294&width=400&quality=80" alt="Configure multi-store instances in Docker with Nginx" width="240"></a><br/><a href="https://m.academy/lessons/configure-multi-store-instances-nginx-docker/" target="_blank">Configure multi-store instances in Docker with Nginx</a></td>
+</tr>
+</table>
+
+#### Grunt
+
+<table>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/understand-what-grunt-docker/" target="_blank"><img src="https://image.mux.com/HYHkbtaCdOfMvuKzQ8ty02g6iL2kJbjWlfnp3Ohhempw/thumbnail.jpg?time=66&width=400&quality=80" alt="Understand what Grunt is" width="240"></a><br/><a href="https://m.academy/lessons/understand-what-grunt-docker/" target="_blank">Understand what Grunt is</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/install-configure-grunt-docker/" target="_blank"><img src="https://image.mux.com/3GHRMkeEoXnjJ17GG7iTSM28p1iz2oxlJb6bvP6837o/thumbnail.jpg?time=128&width=400&quality=80" alt="Install and configure Grunt" width="240"></a><br/><a href="https://m.academy/lessons/install-configure-grunt-docker/" target="_blank">Install and configure Grunt</a></td>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/run-grunt-commands-magento-docker/" target="_blank"><img src="https://image.mux.com/EYuM77laXeN1jCagJ72vTXQ1VhVEVY00z00Q01oqlCbzlg/thumbnail.jpg?time=274&width=400&quality=80" alt="Run Grunt commands in Magento with Docker" width="240"></a><br/><a href="https://m.academy/lessons/run-grunt-commands-magento-docker/" target="_blank">Run Grunt commands in Magento with Docker</a></td>
+</tr>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/use-grunt-livereload-docker/" target="_blank"><img src="https://image.mux.com/Y5AECMJithTaLFn9800DVWmrokfHkSOhmsGVWah4pxFo/thumbnail.jpg?time=136&width=400&quality=80" alt="Use Grunt with LiveReload" width="240"></a><br/><a href="https://m.academy/lessons/use-grunt-livereload-docker/" target="_blank">Use Grunt with LiveReload</a></td>
+</tr>
+</table>
+
+#### Conclusion
+
+<table>
+<tr>
+  <td width="33%" valign="top"><a href="https://m.academy/lessons/wrap-up-course-explore-recommended-lessons-docker/" target="_blank">Wrap up the Docker course and explore recommended lessons</a></td>
+</tr>
+</table>
 
 ## Usage
 
@@ -158,10 +224,10 @@ mkdir -p ~/Sites/magento
 cd $_
 
 # Run this automated one-liner from the directory you want to install your project.
-curl -s https://raw.githubusercontent.com/DmitryFurs/docker-magento/custom/lib/onelinesetup | bash -s -- magento.test mageos 3.0.0
+curl -s https://raw.githubusercontent.com/DmitryFurs/docker-magento/custom/lib/onelinesetup | bash -s -- magento.test mageos 4.0.0
 ```
 
-The `magento.test` above defines the hostname to use, `mageos` is the edition (Mage-OS, the default), and `3.0.0` defines the version to install. Pass `community 2.4.9` (or another edition/version pair) instead to install Adobe Commerce / Magento Open Source. Note that since we need a write to `/etc/hosts` for DNS resolution, you will be prompted for your system password during setup.
+The `magento.test` above defines the hostname to use, `mageos` is the edition (Mage-OS, the default), and `4.0.0` defines the version to install. Pass `community 2.4.9` (or another edition/version pair) instead to install Adobe Commerce / Magento Open Source. Note that since we need a write to `/etc/hosts` for DNS resolution, you will be prompted for your system password during setup.
 
 After the one-liner above completes running, you should be able to access your site at `https://magento.test`.
 
@@ -188,8 +254,8 @@ cd $_
 curl -s https://raw.githubusercontent.com/DmitryFurs/docker-magento/custom/lib/template | bash
 
 # Download the version of Magento (or Mage-OS) you want to use with:
-bin/download mageos 3.0.0
-# You can also specify the edition (mageos, community, enterprise) and version (3.0.0, 2.4.9, etc.)
+bin/download mageos 4.0.0
+# You can also specify the edition (mageos, community, enterprise) and version (4.0.0, 2.4.9, etc.)
 # bin/download community 2.4.9
 # If no arguments are passed in, the edition defaults to "mageos"
 # If no version is specified, it defaults to the most recent version defined in `bin/download`
@@ -291,15 +357,17 @@ It is recommended to keep your root docker config files in one repository, and y
 
 Files shipped by the template (`compose.yaml`, `compose.dev.yaml`, `compose.healthcheck.yaml`) are overwritten by `bin/update`. To keep local Docker Compose tweaks that survive updates, create a `compose.override.yaml` file in your project root. If present, `bin/docker-compose` will automatically include it last in the `-f` chain so its values take precedence.
 
-For example, if port `3306` is already in use on your host and you want to expose the `db` container on `3307` instead:
+For example, if port `3306` is already in use on your host and you want to expose the `db` container on `3307` instead, replace the base port list:
 
 ```yaml
 # compose.override.yaml
 services:
   db:
-    ports:
+    ports: !override
       - "3307:3306"
 ```
+
+Without `!override`, Compose appends the new mapping to the existing `3306:3306` mapping, so the container still tries to bind host port `3306`. This syntax requires Docker Compose 2.24.4 or newer.
 
 `bin/update` will not touch `compose.override.yaml`, so your customizations stick around.
 
@@ -395,14 +463,17 @@ bin/detect-versions
 - `bin/docker-db-space`: Measure the database volumes of all projects with `scan` (slow with many volumes), check one with `inspect`, or shrink it with `reclaim`. **`reclaim` stops the project, dumps all databases, recreates the volume and restores the dump**; the backup is kept in `var/docker-db-space-backups` unless you add `--delete-backup`. Ex. `bin/docker-db-space inspect my-project`
 - `bin/docker-start`: Start the Docker application (either Orbstack or Docker Desktop)
 - `bin/docker-stats`: Display container name and container ID, status for CPU, memory usage(in MiB and %), and memory limit of currently-running Docker containers.
-- `bin/download`: Download a specific Magento/Mage-OS version from Composer to the container, with optional arguments of the type ("mageos" [default], "community", or "enterprise") and version ([default] is defined in `bin/download`). Ex. `bin/download` (Mage-OS 3.0.0) or `bin/download community 2.4.9`
+- `bin/download`: Download a specific Magento/Mage-OS version from Composer to the container, with optional arguments of the type ("mageos" [default], "community", or "enterprise") and version ([default] is defined in `bin/download`). Ex. `bin/download` (Mage-OS 4.0.0) or `bin/download community 2.4.9`
 - `bin/download-media`: Download one image from a store's `/media/` URL into `src/pub/media` and the container. For sites behind basic auth, run `bin/env-local download-media` and set `DOWNLOAD_MEDIA_BASIC_AUTH_USERNAME` and `DOWNLOAD_MEDIA_BASIC_AUTH_PASSWORD`. Ex. `bin/download-media https://magento.test/media/logo/default/logo.png`
 - `bin/ece-patches`: Run the Cloud Patches CLI. Ex: `bin/ece-patches apply`
 - `bin/ece-tools`: Run the ece-tools CLI of Adobe Commerce Cloud. Ex. `bin/ece-tools list`
 - `bin/env-local`: List the local env overrides in `env/local/`, or scaffold new ones seeded with the shipped defaults commented out. These survive `bin/update`. Ex. `bin/env-local` or `bin/env-local db magento`
 - `bin/fixowns`: This will fix filesystem ownerships within the container.
 - `bin/fixperms`: This will fix filesystem permissions within the container.
+- `bin/get-theme`: Auto-detects a Hyvä theme by finding the single `web/tailwind` folder under `src/app/design/frontend`. Used by `bin/hyva-build`, `bin/hyva-watch`, and `bin/setup-hyva` when no theme directory is passed explicitly; exits non-zero with a message if zero or multiple themes are found.
 - `bin/grunt`: Run the grunt binary. Ex. `bin/grunt exec`
+- `bin/hyva-build`: Build minified Hyvä/Tailwind CSS for a theme, inside the container. Auto-detects the theme via `bin/get-theme`, or pass a theme directory explicitly. Ex. `bin/hyva-build app/design/frontend/Vendor/Theme`
+- `bin/hyva-watch`: Watch and rebuild Hyvä/Tailwind CSS for a theme on change, inside the container. Auto-detects the theme via `bin/get-theme`, or pass a theme directory explicitly.
 - `bin/init`: Initialize development environment with sample data and dev-related modules.
 - `bin/install-php-extensions`: Install PHP extension in the container. Ex. `bin/install-php-extensions sourceguardian`
 - `bin/lighthouse`: Run Lighthouse for a store, a URL or a list of pages. See [Lighthouse](#lighthouse). Ex. `bin/lighthouse default -d both`
@@ -445,6 +516,7 @@ bin/detect-versions
 - `bin/setup-domain-config`: Set the secure and unsecure base URLs, without changing `/etc/hosts` or the SSL certificate. Useful after a database import. Ex. `bin/setup-domain-config magento.test`
 - `bin/setup-elasticsearch`: Point Magento to the Elasticsearch container and lock the settings for this environment. Uses the `elasticsearch8` or `elasticsearch7` engine, depending on the enabled Magento module.
 - `bin/setup-grunt`: Install and configure Grunt JavaScript task runner to compile .less files
+- `bin/setup-hyva`: Install npm dependencies (`npm ci`) for a Hyvä theme's Tailwind build. Auto-detects the theme via `bin/get-theme`, or pass a theme directory explicitly.
 - `bin/setup-install`: Automates the installation process for a Magento instance.
 - `bin/setup-integration-tests`: Script to set up integration tests.
 - `bin/setup-nginx`: Update Magento's `nginx.conf` so cookie-triggered Xdebug routing works. Auto-run by `bin/setup`; existing projects can re-run it once to opt in.
@@ -515,7 +587,7 @@ To disable this functionality, uncomment the last line in the `bin/start` file t
 
 ### Database
 
-The default database image is MariaDB (`mariadb:11.4` in `compose.yaml`); MySQL is optional (see comments in that file).
+The default database image is MariaDB (`mariadb:11.8` in `compose.yaml`); MySQL is optional (see comments in that file).
 
 The hostname of each service is the name of the service within the `compose.yaml` file. The database service hostname is `db` (not `localhost`) when accessing it from within a Docker container. The `bin/mysql` and `bin/mysqldump` scripts work with MariaDB and MySQL. Elasticsearch's hostname is `elasticsearch`.
 
@@ -775,7 +847,7 @@ sudo apt install curl libnss3-tools unzip rsync
 
 The `host.docker.internal` hostname is used on Docker for Mac/Windows to reference the Docker daemon. On Linux, this hostname does not exist.
 
-This hostname is [hard-coded in the php.ini file](images/php/8.1/conf/php.ini#L8). To make this hostname resolve, add `"host.docker.internal:172.17.0.1"` to the `app.extra_hosts` parameter of `compose.yaml`, replacing `172.17.0.1` with the result of:
+This hostname is [hard-coded in the Xdebug ini file](images/php/8.5/conf/php-xdebug.ini#L2). To make this hostname resolve, add `"host.docker.internal:172.17.0.1"` to the `app.extra_hosts` parameter of `compose.yaml`, replacing `172.17.0.1` with the result of:
 
 ```
 docker run --rm alpine ip route | awk 'NR==1 {print $3}'
@@ -878,6 +950,59 @@ services:
 ```
 
 The nginx `map` approach is simpler and provider-agnostic; the `magento-vars.php` approach is worth the extra setup only if you specifically need to match Adobe Commerce Cloud's request lifecycle.
+
+### Varnish
+
+Varnish is disabled by default. Enable it when you want to test a production-like full-page cache setup, tag-based invalidation, or reverse-proxy behavior.
+
+Once enabled, requests flow through Varnish before reaching nginx/PHP:
+
+```text
+browser -> nginx :8443 -> varnish :80 -> nginx :8080 -> phpfpm
+```
+
+**Enable Varnish:**
+
+1. In `compose.yaml`, uncomment the `varnish` service, the `configs` entry on the `app` service, and the top-level `configs` block at the bottom of the file.
+2. In `compose.healthcheck.yaml`, uncomment the `varnish` healthcheck.
+3. Configure Magento and restart:
+
+```bash
+bin/restart
+
+bin/magento setup:config:set --http-cache-hosts=varnish:80
+bin/magento config:set system/full_page_cache/caching_application 2
+bin/magento cache:flush
+```
+
+**Verify caching:**
+
+```bash
+curl -skI https://magento.test/ | grep -i x-magento-cache-debug
+```
+
+The first request should return `MISS`; subsequent requests should return `HIT`.
+
+Varnish is also available on port `6081`, and you can inspect requests with:
+
+```bash
+bin/docker-compose exec varnish varnishlog
+```
+
+The VCL is based on Magento's `varnish7.vcl` template and is located at `template/varnish/default.vcl`. Customize it there and run `bin/restart` to apply changes.
+
+> **Note:** Cache hits bypass PHP, so Xdebug and `cache-clean` only run on cache misses.
+
+**Disable Varnish:**
+
+1. Switch Magento back to the built-in full-page cache:
+
+```bash
+bin/magento config:set system/full_page_cache/caching_application 1
+```
+
+2. Remove the `http_cache_hosts` entry from `src/app/etc/env.php`, otherwise Magento keeps sending purge requests to the missing `varnish` host on every cache flush.
+3. Re-comment the Varnish configuration in `compose.yaml` and `compose.healthcheck.yaml`, then run `bin/restart`.
 
 ### Lighthouse
 
@@ -1048,6 +1173,26 @@ body {
 ```
 
 Upon saving this file, we will see the Grunt watcher detect the changes, and your browser should automatically load the new style without you needing to refresh the page, and without a full browser refresh.
+
+### Hyvä + Tailwind for Frontend Development
+
+[Hyvä](https://hyva.io) themes (e.g. scaffolded from `hyva-themes/magento2-default-theme`) build their CSS with Tailwind rather than Grunt/LESS. A Hyvä theme's Tailwind project lives at `<theme>/web/tailwind`, and its `hyva.config.json` typically scans `vendor/hyva-themes/...` for classes to generate. Since `vendor/` is only present inside the `phpfpm` container, always build with these commands rather than running `npm`/`npx` on the host — a host build reads a stale or missing `vendor/` snapshot and produces incomplete CSS.
+
+#### Install npm dependencies
+
+Run `bin/setup-hyva`. This installs the theme's npm dependencies (`npm ci`, for a reproducible install matching `package-lock.json`) inside the container. Run it once, and again whenever `package-lock.json` changes.
+
+#### One-off build
+
+Run `bin/hyva-build` to generate a minified `web/css/styles.css` for a one-off build, e.g. before a deploy.
+
+#### Watch for changes
+
+Run `bin/hyva-watch` to rebuild `web/css/styles.css` automatically as you edit `web/tailwind/theme/*.css` or `web/tailwind/components/*.css`.
+
+#### Multiple themes
+
+`bin/hyva-build`, `bin/hyva-watch`, and `bin/setup-hyva` all auto-detect the theme directory via `bin/get-theme`, which looks for a single `web/tailwind` folder under `src/app/design/frontend`. If your project has more than one Hyvä theme, pass the theme directory explicitly as the first argument, e.g. `bin/hyva-build app/design/frontend/Vendor/Theme`.
 
 ### PHP-SPX
 

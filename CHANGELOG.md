@@ -6,6 +6,55 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [54.0.0] - 2026-12-01
+
+### Added
+- New `markoshust/magento-nginx:1.30` image (`images/nginx/1.30`, tags `1.30` / `1.30-0`, nginx 1.30.8, mkcert v1.4.4), now the default for every supported Magento and Mage-OS version. See **Fixed** for why. [PR #1467](https://github.com/markshust/docker-magento/pull/1467)
+- New `markoshust/magento-rabbitmq:4.3` (`4.3-0`) and `markoshust/magento-varnish:8.0` (`8.0-0`) images, matching Adobe's current requirements. RabbitMQ 4.3 is the new default; Varnish 8.0 is what the commented-out `varnish` service in `compose.yaml` now points to. [PR #1468](https://github.com/markshust/docker-magento/pull/1468)
+- New PHP 8.6 image (`8.6-fpm` / `8.6-fpm-xdebug`, tag `-1`) **for early testing only**. No Magento or Mage-OS release supports PHP 8.6 yet, so `bin/detect-versions` never selects it; opt in through `compose.override.yaml`. The official PHP 8.6 images are thread-safe (ZTS) and no longer ship PECL, so extensions are installed with PIE, and imagick, SPX, phpredis (6.4.0RC2) and Xdebug (3.6.0alpha1) use pre-release builds until they ship 8.6 support. swoole is not included. [PR #1469](https://github.com/markshust/docker-magento/pull/1469), [PR #1470](https://github.com/markshust/docker-magento/pull/1470)
+
+### Changed
+- **Default Mage-OS install bumped to 4.0.0.** `bin/download` and the README examples now install Mage-OS 4.0.0, which is built on the same Magento 2.4.9 base as 3.6.0. A new `mage-os 4` row in `versions.tsv` pins its images, and `bin/check-dependencies` gains a "Mage-OS 4.x" group (the menu is now 1–12). [PR #1466](https://github.com/markshust/docker-magento/pull/1466)
+- **Service versions now follow Adobe's current system requirements** for Magento 2.4.7–2.4.9 and the Mage-OS releases built on them: RabbitMQ 4.2 → 4.3, OpenSearch 3.6.0 → 3.10.1 (`magento-opensearch:3-1`), and Composer 2.9.8 → 2.10.3. MariaDB moves to **12.3** (Adobe's recommendation) for 2.4.9 and Mage-OS 3/4, and to **11.8** for 2.4.7, 2.4.8, Mage-OS 2 and the `compose.yaml` default. Existing projects pick these up the next time `bin/detect-versions` runs. MariaDB starts on older data volumes without changes, but back up your database first (`bin/mysqldump`) as with any major database upgrade. Magento 2.4.6 and older rows are unchanged. [PR #1468](https://github.com/markshust/docker-magento/pull/1468)
+- PHP images now include Xdebug 3.5.3, swoole 6.2.7 and ssh2 1.6.1. [PR #1468](https://github.com/markshust/docker-magento/pull/1468)
+
+### Fixed
+- **nginx2root (CVE-2026-123007, CVE-2026-123634, CVE-2026-123633, CVE-2026-121810, CVE-2026-113425).** The nginx 1.28 branch is end of life upstream and won't receive these fixes, so defaults move to the new nginx 1.30 image (1.30.8, which also fixes CVE-2026-132779). This also fixes the Magento 2.4.5 row, which paired the old `docker.sock` nginx 1.22 image with a PHP image that listens on `phpfpm.sock`. Magento 2.4.2/2.4.3 (PHP 7.4, long EOL) stay on `1.18-8`. [PR #1467](https://github.com/markshust/docker-magento/pull/1467), [#1464](https://github.com/markshust/docker-magento/issues/1464)
+- **PHP images rebuilt for the November 19 PHP security releases.** The images now ship PHP 8.2.36, 8.3.37, 8.4.28 and 8.5.13. New tags `8.2-fpm-11`, `8.3-fpm-9`, `8.4-fpm-4` and `8.5-fpm-2` (plus matching `-xdebug-` tags) are pinned in `compose.yaml` and `versions.tsv`, so `bin/update` pulls the patched images automatically. [PR #1467](https://github.com/markshust/docker-magento/pull/1467), [#1465](https://github.com/markshust/docker-magento/issues/1465)
+
+### CI
+- Dependabot bump: `docker/login-action` 4.7.0→4.8.0. [PR #1462](https://github.com/markshust/docker-magento/pull/1462)
+
+## [53.2.0] - 2026-10-28
+
+### Changed
+- Default Mage-OS install bumped from 3.0.0 to **3.6.0**, the latest release. `bin/download`, the README onelinesetup/`bin/download` examples, and `bin/check-dependencies` (option 9 is now "Mage-OS 3.x") use 3.6.0. It's based on Magento 2.4.9 and resolves to the existing `mage-os 3` row in `versions.tsv`, so no image changes are needed. [PR #1461](https://github.com/markshust/docker-magento/pull/1461)
+- The README's free-course curriculum now links each lesson's page on m.academy (the course moved off Teachable), with per-lesson video thumbnails in a grid per section, plus the new Grunt and Conclusion sections. The outdated Xdebug note was dropped from the curriculum. [PR #1452](https://github.com/markshust/docker-magento/pull/1452), [PR #1453](https://github.com/markshust/docker-magento/pull/1453)
+
+### Fixed
+- **PHP images rebuilt for PHP2Shell (CVE-2026-109618, CVE-2026-109619).** The images now ship PHP 8.2.35, 8.3.36, 8.4.27 and 8.5.12, which fix these critical remote code execution flaws. New tags `8.2-fpm-10`, `8.3-fpm-8`, `8.4-fpm-3` and `8.5-fpm-1` (plus matching `-xdebug-` tags) are pinned in `compose.yaml` and `versions.tsv`, so `bin/update` pulls the patched images automatically, with no need to delete old local images. These images are for local development only, but update anyway. [PR #1460](https://github.com/markshust/docker-magento/pull/1460), [#1457](https://github.com/markshust/docker-magento/issues/1457)
+- `bin/setup-ssl-ca` on Linux now actually imports the CA into Chrome/Firefox NSS databases. A `find -print0 | while read` loop never iterated, so only the system store got the CA, a regression since 2021. `bin/copyfromcontainer` and `bin/copytocontainer` no longer target `/` when `src` is missing, `bin/download` gains `-h/--help` and accepts an empty `src`, and the healthcheck `start_period` for slow-starting services is raised from 5s to 90s, so OpenSearch on slower hardware no longer fails startup. [PR #1455](https://github.com/markshust/docker-magento/pull/1455)
+- The README's `compose.override.yaml` example for moving the database to host port 3307 now uses `ports: !override`. Compose appends list entries by default, so the old example still bound host port 3306. Requires Docker Compose 2.24.4+. [PR #1456](https://github.com/markshust/docker-magento/pull/1456)
+- The README's `host.docker.internal` link now points at `php-xdebug.ini`, where the hostname is actually set. [PR #1460](https://github.com/markshust/docker-magento/pull/1460)
+
+### Removed
+- The PHP 8.1 image source (`images/php/8.1`) and its build workflow. PHP 8.1 is end-of-life and has no upstream PHP2Shell fix. The existing `8.1-fpm-9` images stay on Docker Hub, and Magento 2.4.4/2.4.5 still map to them, but they remain vulnerable, so upgrade to a supported PHP version. [PR #1460](https://github.com/markshust/docker-magento/pull/1460)
+
+### CI
+- Dependabot bump: `docker/login-action` 4.6.0→4.7.0. [PR #1458](https://github.com/markshust/docker-magento/pull/1458)
+
+## [53.1.0] - 2026-09-21
+
+### Added
+- Opt-in Varnish full-page cache support, for testing a production-like caching setup locally. Adds a new `markoshust/magento-varnish` image (`images/varnish/7.7`, tags `7.7` / `7.7-0`, amd64 + arm64), a commented-out `varnish` service in `compose.yaml` and healthcheck in `compose.healthcheck.yaml`, and two templates under `template/varnish/`: a Magento VCL based on `varnish7.vcl` (volume-mounted, so it's customizable) and an nginx config that routes `nginx :8443 → varnish → nginx :8080 → phpfpm`. Everything stays commented out by default, so existing setups are unaffected — see the new "Varnish" README section to enable it. Supersedes [PR #441](https://github.com/markshust/docker-magento/pull/441). [PR #1449](https://github.com/markshust/docker-magento/pull/1449)
+- New Hyvä/Tailwind frontend build commands: `bin/setup-hyva` (`npm ci`), `bin/hyva-build` (one-off minified build), and `bin/hyva-watch` (rebuild on change). They run inside the `phpfpm` container because Hyvä's Tailwind config scans `vendor/`, which only exists there. The theme is auto-detected by a new `bin/get-theme` helper, or you can pass a theme directory explicitly for projects with more than one Hyvä theme. [PR #1450](https://github.com/markshust/docker-magento/pull/1450)
+
+### Fixed
+- The maintainer-only `/release` skill now produces a single `chore: prep <version> release` commit. `release.sh` previously rejected the uncommitted `CHANGELOG.md` that the skill itself writes, which forced a redundant extra commit. [PR #1446](https://github.com/markshust/docker-magento/pull/1446)
+
+### CI
+- Dependabot bumps: `docker/login-action` 4→4.5.2→4.6.0. [PR #1447](https://github.com/markshust/docker-magento/pull/1447), [PR #1448](https://github.com/markshust/docker-magento/pull/1448)
+
 ## [53.0.1] - 2026-07-15
 
 ### Added

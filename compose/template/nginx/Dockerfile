@@ -1,4 +1,4 @@
-FROM markoshust/magento-nginx:1.28-0
+FROM markoshust/magento-nginx:1.30-0
 
 USER root:root
 

@@ -54,6 +54,8 @@ help:
 	@echo "$(call format,fixowns,'This will fix filesystem ownerships within the container.')"
 	@echo "$(call format,fixperms,'This will fix filesystem permissions within the container.')"
 	@echo "$(call format,grunt,'Run the grunt binary.')"
+	@echo "$(call format,hyva-build,'Build minified Hyvä/Tailwind CSS for a theme inside the container. Auto-detects the theme$(comma) or pass a theme directory explicitly.')"
+	@echo "$(call format,hyva-watch,'Watch and rebuild Hyvä/Tailwind CSS for a theme inside the container. Auto-detects the theme$(comma) or pass a theme directory explicitly.')"
 	@echo "$(call format,init,'Initialize development environment with sample data and dev-related modules.')"
 	@echo "$(call format,install-php-extensions,'Install PHP extension in the container.')"
 	@echo "$(call format,lighthouse,'Run Lighthouse for a store$(comma) a URL or a list of pages.')"
@@ -97,6 +99,7 @@ help:
 	@echo "$(call format,setup-domain-config,'Set the Magento base URLs only$(comma) e.g. after a database import.')"
 	@echo "$(call format,setup-elasticsearch,'Point Magento to the Elasticsearch container.')"
 	@echo "$(call format,setup-grunt,'Install and configure Grunt JavaScript task runner.')"
+	@echo "$(call format,setup-hyva,'Install npm dependencies (npm ci) for a Hyvä theme. Auto-detects the theme$(comma) or pass a theme directory explicitly.')"
 	@echo "$(call format,setup-install,'Automates the installation process for a Magento instance.')"
 	@echo "$(call format,setup-integration-tests,'Script to set up integration tests.')"
 	@echo "$(call format,setup-mcp,'Add the docker-magento MCP server to Claude and Codex.')"
@@ -211,6 +214,12 @@ fixperms:
 	
 grunt:
 	@./bin/grunt $(call args)
+
+hyva-build:
+	@./bin/hyva-build $(call args)
+
+hyva-watch:
+	@./bin/hyva-watch $(call args)
 
 install-php-extensions:
 	@./bin/install-php-extensions $(call args)
@@ -337,7 +346,10 @@ setup-elasticsearch:
 
 setup-grunt:
 	@./bin/setup-grunt
-	
+
+setup-hyva:
+	@./bin/setup-hyva $(call args)
+
 setup-install:
 	@./bin/setup-install $(call args)
 

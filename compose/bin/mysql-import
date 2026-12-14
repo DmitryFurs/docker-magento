@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+show_help() {
+  cat <<'EOF'
+Import a MySQL dump into the database container.
+
+The dump is decompressed and cleaned with bin/mysql-prepare, see
+bin/mysql-prepare --help for the supported formats. Progress is shown if pv
+is installed.
+
+Usage:
+  bin/mysql-import <file> [--db <database>] [mysql args...]
+
+Examples:
+  bin/mysql-import dump.sql.gz
+  bin/mysql-import dump.sql.gz --db testdb
+  bin/mysql-import dump.sql.gz --db testdb --binary-mode=1
+EOF
+  exit 0
+}
+
+[[ "${1:-}" == "--help" || "${1:-}" == "-h" ]] && show_help
+[ -z "${1:-}" ] && echo "Usage: bin/mysql-import <file> [--db <database>] [mysql args...]" >&2 && exit 1
+[ ! -f "$1" ] && echo "File not found: $1" >&2 && exit 1
+
+dump_file="$1"
+shift
+
+command -v pv >/dev/null 2>&1 || echo "Importing $dump_file (install pv to see the progress)..." >&2
+
+bin/mysql-prepare --progress "$dump_file" | bin/mysql "$@"
+echo "Imported $dump_file" >&2

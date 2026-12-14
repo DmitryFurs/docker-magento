@@ -408,7 +408,8 @@ bin/detect-versions
 - `bin/magento-version`: Determine the Magento version installed in the current environment.
 - `bin/mftf`: Run the Magento MFTF. Ex: `bin/mftf build:project`
 - `bin/mysql`: Run the MySQL CLI with database config from `env/db.env` (plus `env/local/db.env`). Use `--db <name>` to connect to a specific database. Ex. `bin/mysql -e "EXPLAIN core_config_data"` or `bin/mysql --db other_db < magento.sql`
-- `bin/mysql-prepare`: Decompress and clean a MySQL dump for import (removes `DEFINER` clauses, fixes `utf8mb4_0900_ai_ci` collation). Supports `.sql`, `.gz`, `.bz2`, `.xz`, `.zst`. Ex. `bin/mysql-prepare dump.sql.gz | bin/mysql`
+- `bin/mysql-import`: Import a dump into the database container, cleaned with `bin/mysql-prepare`. Shows progress if [pv](https://www.ivarch.com/programs/pv.shtml) is installed. Ex. `bin/mysql-import dump.sql.gz` or `bin/mysql-import dump.sql.gz --db testdb`
+- `bin/mysql-prepare`: Decompress and clean a MySQL dump for import (removes `DEFINER` clauses and the MariaDB sandbox mode line, replaces the `0900` and `uca1400` collations). Supports `.sql`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.zst`. Ex. `bin/mysql-prepare dump.sql.gz | bin/mysql`
 - `bin/mysqldump`: Backup the Magento database. Ex. `bin/mysqldump > magento.sql`
 - `bin/n98-magerun2`: Access the [n98-magerun2](https://github.com/netz98/n98-magerun2) CLI. Ex: `bin/n98-magerun2 dev:console`
 - `bin/node`: Run the node binary. Ex. `bin/node --version`
@@ -524,17 +525,19 @@ You can use the `bin/mysql` script to import a database, for example a file stor
 bin/mysql < magento.sql
 ```
 
-To decompress, clean, and import a dump in one step, use `bin/mysql-prepare`:
+To decompress, clean, and import a dump in one step, use `bin/mysql-import`:
 
 ```
-bin/mysql-prepare dump.sql.gz | bin/mysql
+bin/mysql-import dump.sql.gz
 ```
 
-This removes `DEFINER` clauses and fixes `utf8mb4_0900_ai_ci` collation automatically. To import into a specific database:
+This removes `DEFINER` clauses and replaces collations which older servers don't support. To import into a specific database:
 
 ```
-bin/mysql-prepare dump.sql.gz | bin/mysql --db testdb
+bin/mysql-import dump.sql.gz --db testdb
 ```
+
+To only clean a dump, use `bin/mysql-prepare dump.sql.gz > clean.sql`.
 
 You also can use `bin/mysqldump` to export the database. The file will appear in your local host directory at `magento.sql`:
 

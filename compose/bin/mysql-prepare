@@ -2,21 +2,27 @@
 set -euo pipefail
 
 show_help() {
-  cat >&2 <<'EOF'
+  cat <<'EOF'
 Decompress and clean a MySQL dump for import.
 
-Removes DEFINER clauses and replaces utf8mb4_0900_ai_ci with utf8mb4_unicode_ci.
+Removes DEFINER clauses and the MariaDB sandbox mode line, and replaces the 0900
+and uca1400 collations with unicode_ci, so dumps from newer servers import into
+older ones.
 Outputs clean SQL to stdout.
 
 Usage:
-  bin/mysql-prepare <file>
+  bin/mysql-prepare [--progress] <file>
+
+Options:
+  --progress    Show progress on stderr if pv is installed
 
 Supported formats:
-  .sql          Plain SQL
-  .gz           Gzip
-  .bz2          Bzip2
-  .xz           XZ
-  .zst          Zstandard
+  .sql              Plain SQL
+  .gz               Gzip
+  .tgz, .tar.gz     Gzip, or a gzipped tar archive with the dump
+  .bz2              Bzip2
+  .xz               XZ
+  .zst              Zstandard
 
 Examples:
   bin/mysql-prepare dump.sql.gz | bin/mysql
@@ -25,18 +31,50 @@ EOF
   exit 0
 }
 
+is_tar() {
+  [ "$(gunzip -c "$1" 2>/dev/null | head -c 262 | tail -c 5 | tr -d '\0')" = "ustar" ]
+}
+
 [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]] && show_help
-[ -z "${1:-}" ] && echo "Usage: bin/mysql-prepare <file.sql[.gz|.bz2|.xz|.zst]>" >&2 && exit 1
+
+progress=false
+if [ "${1:-}" = "--progress" ]; then
+  progress=true
+  shift
+fi
+
+[ -z "${1:-}" ] && echo "Usage: bin/mysql-prepare [--progress] <file.sql[.gz|.tgz|.bz2|.xz|.zst]>" >&2 && exit 1
 [ ! -f "$1" ] && echo "File not found: $1" >&2 && exit 1
 
 case "$1" in
-  *.gz)  decompress="gunzip -c" ;;
-  *.bz2) decompress="bunzip2 -c" ;;
-  *.xz)  decompress="xz -dc" ;;
-  *.zst) decompress="zstd -dc" ;;
-  *)     decompress="cat" ;;
+  *.sql) decompress=(cat) ;;
+  *.tgz|*.tar.gz)
+    if is_tar "$1"; then
+      decompress=(tar -xzOf -)
+    else
+      decompress=(gunzip -c)
+    fi
+    ;;
+  *.gz)  decompress=(gunzip -c) ;;
+  *.bz2) decompress=(bunzip2 -c) ;;
+  *.xz)  decompress=(xz -dc) ;;
+  *.zst) decompress=(zstd -dc) ;;
+  *)
+    echo "Unsupported dump format: $1" >&2
+    echo "Expected one of: .sql, .gz, .tgz, .tar.gz, .bz2, .xz, .zst" >&2
+    exit 1
+    ;;
 esac
 
-$decompress "$1" \
-  | LC_ALL=C sed 's/DEFINER=[^*]*\*/\*/g' \
-  | LC_ALL=C sed 's/utf8mb4_0900_ai_ci/utf8mb4_unicode_ci/g'
+reader=(cat)
+if [ "$progress" = true ] && command -v pv >/dev/null 2>&1; then
+  reader=(pv)
+fi
+
+# shellcheck disable=SC2016
+"${reader[@]}" "$1" \
+  | "${decompress[@]}" \
+  | LC_ALL=C sed -E \
+    -e '1{/^\/\*M?!999999\\- /d;}' \
+    -e 's/DEFINER=`[^`]*`(@`[^`]*`)?//g' \
+    -e 's/(utf8mb[34])_(0900|uca1400)_ai_ci/\1_unicode_ci/g'

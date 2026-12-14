@@ -60,6 +60,8 @@ help:
 	@echo "$(call format,mcp,'Start the docker-magento MCP server (stdio) for AI coding tools.')"
 	@echo "$(call format,mftf,'Run the Magento MFTF.')"
 	@echo "$(call format,mysql,'Run the MySQL CLI with database config from env/db.env.')"
+	@echo "$(call format,mysql-import,'Clean and import a MySQL dump into the database container.')"
+	@echo "$(call format,mysql-prepare,'Decompress and clean a MySQL dump for import.')"
 	@echo "$(call format,mysqldump,'Backup the Magento database.')"
 	@echo "$(call format,n98-magerun2,'Access the n98-magerun2 CLI.')"
 	@echo "$(call format,node,'Run the node binary.')"
@@ -219,6 +221,12 @@ mftf:
 
 mysql:
 	@./bin/mysql $(call args)
+
+mysql-import:
+	@./bin/mysql-import $(call args)
+
+mysql-prepare:
+	@./bin/mysql-prepare $(call args)
 
 mysqldump:
 	@./bin/mysqldump $(call args)

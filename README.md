@@ -450,6 +450,7 @@ bin/detect-versions
 - `bin/setup-security`: Turn off the forced admin password change and password expiration.
 - `bin/setup-ssl`: Generate an SSL certificate for one or more domains. Ex. `bin/setup-ssl magento.test foo.test`
 - `bin/setup-ssl-ca`: Generate a certificate authority and copy it to the host.
+- `bin/setup-websites`: Serve several Magento websites or store views, each on its own domain: `/etc/hosts`, nginx, base URLs and SSL certificate. See [Multi-storefront / multi-domain setup](#multi-storefront--multi-domain-setup). Ex. `bin/setup-websites add shop.magento.test shop_website`
 - `bin/spx`: Disable or enable output compression to enable or disable SPX. Accepts params `disable` (default) or `enable`. Ex. `bin/spx enable`
 - `bin/start`: Start all containers, good practice to use this instead of `docker-compose up -d`, as it may contain additional helpers.
 - `bin/status`: Check the container status.
@@ -799,32 +800,44 @@ vm.max_map_count=262144
 
 ### Multi-storefront / multi-domain setup
 
-Magento supports running multiple storefronts from a single codebase by setting `MAGE_RUN_CODE` and `MAGE_RUN_TYPE` per request. There are two common ways to do this locally; pick whichever matches how your production environment is wired. Both rely on the [`compose.override.yaml`](#persisting-local-compose-changes-across-updates) mechanism so your customizations survive `bin/update`.
+Magento supports running multiple storefronts from a single codebase by setting `MAGE_RUN_CODE` and `MAGE_RUN_TYPE` per request. There are three common ways to do this locally; pick whichever matches how your production environment is wired. All of them survive `bin/update`.
 
-#### Option 1: nginx `map` (recommended for most setups)
+#### Option 1: `bin/setup-websites` (recommended for most setups)
 
-Map each hostname to a run code in an nginx snippet, then mount it into the `app` container via `compose.override.yaml`:
+Create the websites and store views in Magento, then give each one its own domain:
 
-```nginx
-# store.map.conf
-map $http_host $MAGE_RUN_CODE {
-    store1.example.test  store1_view;
-    store2.example.test  store2_view;
-    default              default;
-}
+```bash
+bin/setup-websites add shop.magento.test shop_website
+bin/setup-websites add en.magento.test store_en --type store
+```
+
+This adds the domain to `/etc/hosts`, sets the base URLs of the website or store view, routes the domain in nginx and creates one SSL certificate for all domains. Other domains keep using the default website.
+
+The domains are kept in `websites.tsv`, which you can commit. Run `bin/setup-websites apply` after cloning the project or importing a database, and `bin/setup-websites list` to see the domains together with the website and store codes. The generated files `compose.websites.yaml` and `nginx/` don't need to be committed.
+
+- To undo the setup of a domain, run `bin/setup-websites remove shop.magento.test`, or `bin/setup-websites remove --all` for all of them. This deletes the base URLs it set, the `/etc/hosts` entry and the generated files, and renews the certificate. Base URLs which the website had before `add` are not restored; `add` prints them when it replaces them.
+- Use `bin/setup-websites apply` to renew the certificate. `bin/setup-domain` and `bin/setup-ssl` replace it with one for the domains you pass.
+- A base URL set on a store view takes precedence over the one of its website.
+
+#### Option 2: custom nginx image
+
+For full control over the nginx configuration, start from the example in `template/nginx/`. Copy it, change the domains and codes in `conf/default.conf` (`default.conf.example` maps domains to store views instead of websites), and build it via [`compose.override.yaml`](#persisting-local-compose-changes-across-updates):
+
+```bash
+mkdir -p images && cp -R template/nginx images/nginx
 ```
 
 ```yaml
 # compose.override.yaml
 services:
   app:
-    volumes:
-      - ./store.map.conf:/etc/nginx/conf.d/store.map.conf:cached
+    image: my-project-nginx
+    build: images/nginx
 ```
 
-Add the hostnames to `/etc/hosts` and run `bin/setup-ssl store1.example.test store2.example.test`.
+Add the hostnames to `/etc/hosts` and run `bin/setup-ssl magento.test shop.magento.test`.
 
-#### Option 2: `magento-vars.php` (Adobe Commerce Cloud parity)
+#### Option 3: `magento-vars.php` (Adobe Commerce Cloud parity)
 
 If your production environment runs on Adobe Commerce Cloud, it likely uses a `magento-vars.php` file at the project root that's loaded via PHP's `auto_prepend_file`. To mirror that locally, create `src/magento-vars.php` and `src/php.ini`, then wire them up with `compose.override.yaml`:
 

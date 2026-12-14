@@ -1,0 +1,460 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+LIST_FILE=websites.tsv
+COMPOSE_FILE=compose.websites.yaml
+NGINX_DIR=nginx
+MAP_FILE="$NGINX_DIR/websites.conf"
+PARAMS_FILE="$NGINX_DIR/fastcgi_params"
+CONTAINER_MAP=/etc/nginx/conf.d/websites.conf
+
+DOMAINS=()
+TYPES=()
+CODES=()
+MAIN_DOMAIN=""
+
+usage() {
+  cat <<'USAGE'
+Serve several Magento websites or store views, each on its own domain.
+
+Usage:
+  bin/setup-websites list
+  bin/setup-websites add <domain> <code> [--type website|store]
+  bin/setup-websites remove <domain>|--all
+  bin/setup-websites apply
+
+Commands:
+  list      Show the configured domains and the websites and stores in Magento
+  add       Add a domain, or change its code, and set it up
+  remove    Undo the setup of a domain, or of all domains with --all
+  apply     Set up all domains again, e.g. after a database import
+
+The domains are kept in websites.tsv, which can be edited by hand and committed.
+Setting up a domain adds it to /etc/hosts, sets its base URLs in Magento and
+creates one SSL certificate for all domains, which restarts the containers.
+Removing a domain undoes all of this: its base URLs are deleted, so the website
+or store view uses the default ones again.
+Domains which are not in the list keep using the default website.
+
+Examples:
+  bin/setup-websites add shop.magento.test shop_website
+  bin/setup-websites add en.magento.test store_en --type store
+  bin/setup-websites remove shop.magento.test
+USAGE
+}
+
+die() {
+  echo "Error: $*" >&2
+  exit 1
+}
+
+validate_entry() {
+  [[ "$1" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || die "Invalid domain: $1"
+  [[ "$2" == website || "$2" == store ]] || die "Invalid type for $1: $2 (expected website or store)"
+  [[ "$3" =~ ^[A-Za-z][A-Za-z0-9_]*$ ]] || die "Invalid code for $1: $3"
+}
+
+find_domain() {
+  local i
+  for ((i = 0; i < ${#DOMAINS[@]}; i++)); do
+    if [ "${DOMAINS[$i]}" = "$1" ]; then
+      echo "$i"
+      return
+    fi
+  done
+}
+
+load_list() {
+  local domain type code rest
+  [ -f "$LIST_FILE" ] || return 0
+  while read -r domain type code rest || [ -n "$domain" ]; do
+    [[ -z "$domain" || "$domain" == \#* ]] && continue
+    [ -z "$rest" ] || die "Unexpected text in $LIST_FILE after $domain: $rest"
+    validate_entry "$domain" "$type" "$code"
+    [ -z "$(find_domain "$domain")" ] || die "$domain is listed twice in $LIST_FILE"
+    DOMAINS+=("$domain")
+    TYPES+=("$type")
+    CODES+=("$code")
+  done < <(tr -d '\r' < "$LIST_FILE")
+}
+
+save_list() {
+  local i
+  {
+    printf '# domain\ttype\tcode\n'
+    for ((i = 0; i < ${#DOMAINS[@]}; i++)); do
+      printf '%s\t%s\t%s\n' "${DOMAINS[$i]}" "${TYPES[$i]}" "${CODES[$i]}"
+    done
+  } > "$LIST_FILE"
+}
+
+require_containers() {
+  bin/cliq true </dev/null || die "The containers are not running. Run bin/start first."
+}
+
+require_no_custom_mapping() {
+  local files
+  files="$(bin/docker-compose exec -T app sh -c "grep -l MAGE_RUN_CODE /etc/nginx/conf.d/*.conf | grep -vx $CONTAINER_MAP || true" </dev/null)"
+  [ -z "$files" ] || die "nginx already sets MAGE_RUN_CODE in: $files
+Remove that configuration, or the custom nginx image, before using bin/setup-websites."
+}
+
+magento_codes() {
+  bin/clinotty bin/magento "$1" </dev/null | tr -d '\r' | awk -F'|' -v wanted="${2:-}" '
+    !column {
+      for (i = 1; i <= NF; i++) {
+        name = $i
+        gsub(/^ +| +$/, "", name)
+        if (name == "Code") column = i
+      }
+      next
+    }
+    NF > column {
+      code = $column
+      gsub(/^ +| +$/, "", code)
+      id = $2
+      gsub(/^ +| +$/, "", id)
+      if (wanted != "" && code == wanted) print id
+      if (wanted == "" && code != "" && code != "admin") print code
+    }
+  '
+}
+
+validate_codes() {
+  local websites stores codes other i
+  websites="$(magento_codes store:website:list)" || die "Could not read the websites from Magento"
+  stores="$(magento_codes store:list)" || die "Could not read the stores from Magento"
+  for ((i = 0; i < ${#DOMAINS[@]}; i++)); do
+    codes="$websites"
+    other="$stores"
+    if [ "${TYPES[$i]}" = store ]; then
+      codes="$stores"
+      other="$websites"
+    fi
+    grep -qxF -- "${CODES[$i]}" <<< "$codes" && continue
+    echo "Error: ${DOMAINS[$i]}: there is no ${TYPES[$i]} with the code ${CODES[$i]}" >&2
+    if grep -qxF -- "${CODES[$i]}" <<< "$other"; then
+      echo "It is the code of a $([ "${TYPES[$i]}" = store ] && echo website || echo "store view; add --type store")." >&2
+    else
+      echo "Available: $(tr '\n' ' ' <<< "$codes")" >&2
+    fi
+    exit 1
+  done
+}
+
+stored_config() {
+  bin/n98-magerun2 config:store:get "$1" --format=csv </dev/null 2>/dev/null | tr -d '\r' | grep "^$1," || true
+}
+
+find_main_domain() {
+  local url
+  url="$(bin/clinotty bin/magento config:show web/secure/base_url </dev/null 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+  if [[ "$url" != http*://* ]]; then
+    url="$(stored_config web/secure/base_url | awk -F, '$2 == "default" { print $4 }')"
+  fi
+  MAIN_DOMAIN="${url#*://}"
+  MAIN_DOMAIN="${MAIN_DOMAIN%%[/:]*}"
+  [[ "$url" == http*://* && "$MAIN_DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] \
+    || die "Could not read the main domain from web/secure/base_url. Set it first with bin/setup-domain-config."
+}
+
+scope_id() {
+  local list=store:website:list
+  [ "$1" = store ] && list=store:list
+  magento_codes "$list" "$2" | grep -E '^[0-9]+$' || true
+}
+
+stored_base_url() {
+  stored_config "$1" | awk -F, -v scope="${2}s" -v id="$3" '$2 == scope && $3 == id { print $4 }'
+}
+
+set_config() {
+  local type="$1" code="$2" path="$3" value="$4" output id
+  if output="$(bin/clinotty bin/magento config:set --scope="$type" --scope-code="$code" "$path" "$value" </dev/null 2>&1)"; then
+    return 0
+  fi
+  if [[ "$output" != *"path doesn't exist"* ]]; then
+    echo "$output" >&2
+    return 1
+  fi
+  id="$(scope_id "$type" "$code")"
+  [ -n "$id" ] || return 1
+  bin/n98-magerun2 config:store:set --scope="${type}s" --scope-id="$id" "$path" "$value" </dev/null >/dev/null
+}
+
+check_cookie_domain() {
+  local i scope cookie_domain
+  while IFS=, read -r _ scope _ cookie_domain _; do
+    cookie_domain="${cookie_domain#.}"
+    [[ -n "$cookie_domain" && "$cookie_domain" != NULL ]] || continue
+    for ((i = 0; i < ${#DOMAINS[@]}; i++)); do
+      [[ -z "${1:-}" || "$1" == "${DOMAINS[$i]}" ]] || continue
+      [[ "$scope" == default || "$scope" == "${TYPES[$i]}s" ]] || continue
+      [[ ".${DOMAINS[$i]}" == *".$cookie_domain" ]] && continue
+      echo "Warning: the cookie domain $cookie_domain ($scope) does not cover ${DOMAINS[$i]}, so login and cart may not work there." >&2
+      echo "Check web/cookie/cookie_domain for the ${TYPES[$i]} ${CODES[$i]}." >&2
+    done
+  done < <(stored_config web/cookie/cookie_domain)
+}
+
+write_map() {
+  local i
+  echo "map \$host \$$1 {"
+  echo '    default "";'
+  for ((i = 0; i < ${#DOMAINS[@]}; i++)); do
+    if [ "$1" = MAGE_RUN_CODE ]; then
+      echo "    ${DOMAINS[$i]} ${CODES[$i]};"
+    else
+      echo "    ${DOMAINS[$i]} ${TYPES[$i]};"
+    fi
+  done
+  echo '}'
+}
+
+remove_empty_mounts() {
+  local path
+  for path in "$MAP_FILE" "$PARAMS_FILE"; do
+    [ ! -d "$path" ] || rmdir "$path"
+  done
+}
+
+write_nginx_files() {
+  local params
+  params="$(bin/docker-compose exec -T app cat /etc/nginx/fastcgi_params </dev/null | tr -d '\r' | sed '/MAGE_RUN_/d')"
+  [ -n "$params" ] || die "Could not read /etc/nginx/fastcgi_params from the app container"
+  mkdir -p "$NGINX_DIR"
+  remove_empty_mounts
+  {
+    write_map MAGE_RUN_CODE
+    write_map MAGE_RUN_TYPE
+  } > "$MAP_FILE"
+  {
+    echo "$params"
+    echo "fastcgi_param  MAGE_RUN_CODE      \$MAGE_RUN_CODE if_not_empty;"
+    echo "fastcgi_param  MAGE_RUN_TYPE      \$MAGE_RUN_TYPE if_not_empty;"
+  } > "$PARAMS_FILE"
+  cat > "$COMPOSE_FILE" <<YAML
+## Generated by bin/setup-websites, do not edit. Loaded by bin/docker-compose.
+services:
+  app:
+    volumes:
+      - ./$MAP_FILE:$CONTAINER_MAP:ro
+      - ./$PARAMS_FILE:/etc/nginx/fastcgi_params:ro
+YAML
+}
+
+setup_hosts() {
+  local i domain
+  for ((i = 0; i < ${#DOMAINS[@]}; i++)); do
+    domain="${DOMAINS[$i]}"
+    grep -qE "^[^#]*[[:space:]]${domain//./\\.}([[:space:]]|\$)" /etc/hosts && continue
+    echo "Your system password is needed to add $domain to /etc/hosts..."
+    echo "127.0.0.1 ::1 $domain" | sudo tee -a /etc/hosts >/dev/null \
+      || echo "Warning: add this line to /etc/hosts yourself: 127.0.0.1 ::1 $domain" >&2
+  done
+}
+
+setup_base_urls() {
+  local i path previous
+  for ((i = 0; i < ${#DOMAINS[@]}; i++)); do
+    [[ -z "${1:-}" || "$1" == "${DOMAINS[$i]}" ]] || continue
+    echo "Setting the base URLs of ${TYPES[$i]} ${CODES[$i]} to https://${DOMAINS[$i]}/"
+    previous="$(stored_base_url web/secure/base_url "${TYPES[$i]}" "$(scope_id "${TYPES[$i]}" "${CODES[$i]}")")"
+    [[ -z "$previous" || "$previous" == "https://${DOMAINS[$i]}/" ]] || echo "This replaces $previous"
+    for path in web/unsecure/base_url web/secure/base_url; do
+      set_config "${TYPES[$i]}" "${CODES[$i]}" "$path" "https://${DOMAINS[$i]}/" \
+        || die "Could not set $path for ${CODES[$i]}. Fix this, then run bin/setup-websites apply."
+    done
+  done
+  bin/clinotty bin/magento cache:clean config block_html full_page </dev/null >/dev/null
+}
+
+delete_base_urls() {
+  local domain="$1" type="$2" code="$3" id path
+  id="$(scope_id "$type" "$code")"
+  if [ -z "$id" ]; then
+    echo "There is no $type $code in Magento anymore, so there are no base URLs to delete."
+    return
+  fi
+  for path in web/unsecure/base_url web/secure/base_url; do
+    [ "$(stored_base_url "$path" "$type" "$id")" = "https://$domain/" ] || continue
+    echo "Deleting $path of $type $code"
+    bin/n98-magerun2 config:store:delete --scope="${type}s" --scope-id="$id" "$path" </dev/null >/dev/null \
+      || die "Could not delete $path of $type $code"
+  done
+}
+
+remove_hosts() {
+  local domain hosts
+  hosts="$(cat /etc/hosts)"
+  for domain in "$@"; do
+    [ "$domain" = "$MAIN_DOMAIN" ] && continue
+    hosts="$(grep -vxF "127.0.0.1 ::1 $domain" <<< "$hosts" || true)"
+  done
+  [[ -n "$hosts" && "$hosts" != "$(cat /etc/hosts)" ]] || return 0
+  echo "Your system password is needed to remove $* from /etc/hosts..."
+  sudo tee /etc/hosts <<< "$hosts" >/dev/null \
+    || echo "Warning: remove $* from /etc/hosts yourself." >&2
+}
+
+remove_generated_files() {
+  remove_empty_mounts
+  rm -f "$LIST_FILE" "$COMPOSE_FILE" "$MAP_FILE" "$PARAMS_FILE"
+  rmdir "$NGINX_DIR" 2>/dev/null || true
+}
+
+setup_certificate() {
+  local domains=("$MAIN_DOMAIN") domain
+  for domain in ${DOMAINS[@]+"${DOMAINS[@]}"}; do
+    [ "$domain" = "$MAIN_DOMAIN" ] || domains+=("$domain")
+  done
+  echo "Generating one SSL certificate for: ${domains[*]}"
+  bin/setup-ssl "${domains[@]}"
+}
+
+is_mounted() {
+  bin/docker-compose exec -T app test -f "$CONTAINER_MAP" </dev/null 2>/dev/null
+}
+
+reload_nginx() {
+  if ! is_mounted; then
+    bin/restart
+    return
+  fi
+  bin/docker-compose exec -T app nginx -t -q </dev/null || die "The nginx configuration is not valid"
+  bin/docker-compose exec -T app nginx -s reload </dev/null 2>/dev/null || die "Could not reload nginx"
+}
+
+command_list() {
+  local i
+  load_list
+  if [ ${#DOMAINS[@]} -eq 0 ]; then
+    echo "No domains are configured yet."
+  else
+    printf '%-40s %-8s %s\n' DOMAIN TYPE CODE
+    for ((i = 0; i < ${#DOMAINS[@]}; i++)); do
+      printf '%-40s %-8s %s\n' "${DOMAINS[$i]}" "${TYPES[$i]}" "${CODES[$i]}"
+    done
+  fi
+  if bin/cliq true </dev/null; then
+    printf '\nWebsites in Magento:\n'
+    bin/clinotty bin/magento store:website:list </dev/null
+    printf '\nStore views in Magento:\n'
+    bin/clinotty bin/magento store:list </dev/null
+  else
+    printf '\nStart the containers to see the websites and stores in Magento.\n'
+  fi
+}
+
+command_add() {
+  local domain="" code="" type=website index
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --type) [ $# -ge 2 ] || die "--type needs a value"; type="$2"; shift 2 ;;
+      --type=*) type="${1#--type=}"; shift ;;
+      -*) die "Unknown option: $1" ;;
+      *)
+        if [ -z "$domain" ]; then
+          domain="$(tr '[:upper:]' '[:lower:]' <<< "$1")"
+        elif [ -z "$code" ]; then
+          code="$1"
+        else
+          die "Unexpected argument: $1"
+        fi
+        shift
+        ;;
+    esac
+  done
+  [[ -n "$domain" && -n "$code" ]] || die "Usage: bin/setup-websites add <domain> <code> [--type website|store]"
+  validate_entry "$domain" "$type" "$code"
+
+  load_list
+  index="$(find_domain "$domain")"
+  if [ -n "$index" ]; then
+    TYPES[index]="$type"
+    CODES[index]="$code"
+  else
+    DOMAINS+=("$domain")
+    TYPES+=("$type")
+    CODES+=("$code")
+  fi
+
+  require_containers
+  require_no_custom_mapping
+  validate_codes
+  find_main_domain
+  save_list
+  write_nginx_files
+  setup_hosts
+  setup_base_urls "$domain"
+  if [ -n "$index" ]; then
+    reload_nginx
+  else
+    setup_certificate
+  fi
+  check_cookie_domain "$domain"
+  echo "https://$domain/ now shows the $type $code."
+}
+
+command_remove() {
+  local index i removed=()
+  [ $# -eq 1 ] || die "Usage: bin/setup-websites remove <domain>|--all"
+  load_list
+  if [ "$1" = --all ]; then
+    [ ${#DOMAINS[@]} -gt 0 ] || die "No domains are configured"
+    removed=("${DOMAINS[@]}")
+  else
+    removed=("$(tr '[:upper:]' '[:lower:]' <<< "$1")")
+    [ -n "$(find_domain "${removed[0]}")" ] || die "${removed[0]} is not in $LIST_FILE"
+  fi
+  require_containers
+  find_main_domain
+
+  for ((i = 0; i < ${#removed[@]}; i++)); do
+    index="$(find_domain "${removed[$i]}")"
+    delete_base_urls "${DOMAINS[$index]}" "${TYPES[$index]}" "${CODES[$index]}"
+    unset "DOMAINS[$index]" "TYPES[$index]" "CODES[$index]"
+    DOMAINS=(${DOMAINS[@]+"${DOMAINS[@]}"})
+    TYPES=(${TYPES[@]+"${TYPES[@]}"})
+    CODES=(${CODES[@]+"${CODES[@]}"})
+  done
+  bin/clinotty bin/magento cache:clean config block_html full_page </dev/null >/dev/null
+
+  if [ ${#DOMAINS[@]} -eq 0 ]; then
+    remove_generated_files
+  else
+    save_list
+    write_nginx_files
+  fi
+  remove_hosts "${removed[@]}"
+  setup_certificate
+  [ ${#DOMAINS[@]} -gt 0 ] || remove_generated_files
+  echo "Removed: ${removed[*]}"
+}
+
+command_apply() {
+  [ $# -eq 0 ] || die "apply does not accept arguments"
+  load_list
+  [ ${#DOMAINS[@]} -gt 0 ] || die "No domains are configured. Add one with bin/setup-websites add"
+  require_containers
+  require_no_custom_mapping
+  validate_codes
+  find_main_domain
+  write_nginx_files
+  setup_hosts
+  setup_base_urls
+  setup_certificate
+  check_cookie_domain
+  echo "All ${#DOMAINS[@]} domains are set up."
+}
+
+command="${1:-help}"
+[ $# -eq 0 ] || shift
+case "$command" in
+  list) command_list ;;
+  add) command_add "$@" ;;
+  remove) command_remove "$@" ;;
+  apply) command_apply "$@" ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; die "Unknown command: $command" ;;
+esac

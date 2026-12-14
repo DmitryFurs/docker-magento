@@ -103,6 +103,7 @@ help:
 	@echo "$(call format,setup-security,'Turn off the forced admin password change and password expiration.')"
 	@echo "$(call format,setup-ssl,'Generate an SSL certificate for one or more domains.')"
 	@echo "$(call format,setup-ssl-ca,'Generate a certificate authority and copy it to the host.')"
+	@echo "$(call format,setup-websites,'Serve several Magento websites or store views on their own domains.')"
 	@echo "$(call format,spx,'Disable or enable output compression to enable or disable SPX.')"
 	@echo "$(call format,start,'Start all containers.')"
 	@echo "$(call format,status,'Check the container status.')"
@@ -350,6 +351,9 @@ setup-ssl:
 
 setup-ssl-ca:
 	@./bin/setup-ssl-ca
+
+setup-websites:
+	@./bin/setup-websites $(call args)
 
 spx:
 	@./bin/spx $(call args)

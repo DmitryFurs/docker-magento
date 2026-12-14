@@ -375,6 +375,7 @@ bin/detect-versions
 - `bin/clinotty`: Run any CLI command with no TTY. Ex. `bin/clinotty chmod u+x bin/magento`
 - `bin/cliq`: The same as `bin/cli`, but pipes all output to `/dev/null`. Useful for a quiet CLI, or implementing long-running processes.
 - `bin/composer`: Run the composer binary. Ex. `bin/composer install`
+- `bin/composer-require-audit`: Write a CSV report of the packages required in `composer.json`: installed and available versions, origin, and support for a target PHP version. Amasty packages are also checked on the vendor website; add `--no-real-latest` to skip that. Ex. `bin/composer-require-audit 8.4`
 - `bin/configure-linux`: Adds the Docker container's IP address to the system's `/etc/hosts` file if it's not already present. Additionally, it prompts the user to open port 9003 for Xdebug if desired.
 - `bin/copyfromcontainer`: Copy folders or files from container to host. Ex. `bin/copyfromcontainer vendor`
 - `bin/copytocontainer`: Copy folders or files from host to container. Ex. `bin/copytocontainer --all`
@@ -386,6 +387,7 @@ bin/detect-versions
 - `bin/dev-urn-catalog-generate`: Generate URN's for PhpStorm and remap paths to local host. Restart PhpStorm after running this command.
 - `bin/devconsole`: Alias for `bin/n98-magerun2 dev:console`
 - `bin/docker-compose`: Support V1 (`docker-compose`) and V2 (`docker compose`) docker compose command, and use custom configuration files such as `compose.yaml` and `compose.dev.yaml`. Automatically includes `compose.override.yaml` if present, which is a convenient place for local tweaks that should survive `bin/update`.
+- `bin/docker-db-space`: Measure the database volumes of all projects with `scan` (slow with many volumes), check one with `inspect`, or shrink it with `reclaim`. **`reclaim` stops the project, dumps all databases, recreates the volume and restores the dump**; the backup is kept in `var/docker-db-space-backups` unless you add `--delete-backup`. Ex. `bin/docker-db-space inspect my-project`
 - `bin/docker-start`: Start the Docker application (either Orbstack or Docker Desktop)
 - `bin/docker-stats`: Display container name and container ID, status for CPU, memory usage(in MiB and %), and memory limit of currently-running Docker containers.
 - `bin/download`: Download a specific Magento/Mage-OS version from Composer to the container, with optional arguments of the type ("mageos" [default], "community", or "enterprise") and version ([default] is defined in `bin/download`). Ex. `bin/download` (Mage-OS 3.0.0) or `bin/download community 2.4.9`
@@ -428,6 +430,7 @@ bin/detect-versions
 - `bin/restart`: Stop and then start all containers.
 - `bin/root`: Run any CLI command as root without going into the bash prompt. Ex `bin/root apt-get install nano`
 - `bin/rootnotty`: Run any CLI command as root with no TTY. Ex `bin/rootnotty chown -R app:app /var/www/html`
+- `bin/security-scan`: Check the installed modules against the [Magento Vulnerability Database](https://github.com/sansecio/magevulndb) with n98-magerun2. Add `-q` to print the findings only. Exits with 1 if vulnerable modules are found and 2 if the scan could not run. Modules without a version in their `composer.json` are reported with the `setup_version` from `module.xml`, so confirm a finding in `composer.lock`
 - `bin/setup`: Run the Magento setup process to install Magento from the source code, with optional domain name. Defaults to `magento.test`. Stops if `src/` already contains a project, because it replaces that folder; add `--force` to reinstall from scratch. Ex. `bin/setup magento.test`
 - `bin/setup-composer-auth`: Setup authentication credentials for Composer.
 - `bin/setup-domain`: Setup Magento domain name. Ex: `bin/setup-domain magento.test`

@@ -3,8 +3,10 @@ if ! bin/cliq ls bin/n98-magerun2.phar; then
   echo "Downloading n98-magerun2.phar, just a moment..."
   bin/clinotty curl -sS -O https://files.magerun.net/n98-magerun2.phar
   bin/clinotty curl -sS -o n98-magerun2.phar.sha256 https://files.magerun.net/sha256.php?file=n98-magerun2.phar
-  bin/clinotty shasum -a 256 -c n98-magerun2.phar.sha256
-  [ $? != 0 ] && echo "sha256 checksum do not match!" && exit
+  if ! bin/clinotty shasum -a 256 -c n98-magerun2.phar.sha256; then
+    echo "The sha256 checksum does not match!" >&2
+    exit 1
+  fi
 
   bin/cliq chmod +x n98-magerun2.phar
   bin/cliq mkdir -p bin

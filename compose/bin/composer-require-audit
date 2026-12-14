@@ -1,0 +1,1242 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_NAME="$(basename "$0")"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
+
+TARGET_PHP_ARG=""
+PROJECT_DIR_ARG=""
+OUTPUT_PATH=""
+COMPOSER_BIN=""
+PHP_BIN=""
+COMPOSER_IS_PHAR=0
+REAL_LATEST=1
+INCLUDE_PLATFORM=0
+EXTRA_COLUMNS=0
+LOCAL_PROJECT_MODE=0
+PHP_RUNNER_MODE="host"
+COMPOSER_PROJECT_DIR=""
+COMPOSER_JSON_PATH=""
+COMPOSER_LOCK_PATH=""
+PHP_COMPOSER_DIR=""
+PHP_COMPOSER_JSON_PATH=""
+PHP_COMPOSER_LOCK_PATH=""
+TMP_DIR=""
+PHP_TMP_DIR=""
+PHP_OUTPUT_PATH=""
+
+# Print CLI usage and examples for Mark Shust and local/temp project modes.
+usage() {
+    cat <<'USAGE'
+Usage:
+  bin/composer-require-audit [target-php] [composer-project-dir] [options]
+
+Examples:
+  bin/composer-require-audit
+  bin/composer-require-audit 8.4
+  bin/composer-require-audit 8.3 /tmp/composer-audit-test --composer=composer --php=php
+  bin/composer-require-audit 8.4 --output=var/report/audit.csv --no-real-latest
+
+Options:
+  --output=PATH          CSV output path.
+  --composer=PATH       Composer command for local/temp project mode.
+  --php=PATH            PHP command for helper parsing in local/temp project mode.
+  --real-latest         Enable vendor website real-latest lookups. Default.
+  --no-real-latest      Skip vendor website real-latest lookups.
+  --include-platform    Include php, ext-*, lib-*, composer-plugin-api, composer-runtime-api.
+  --extra-columns       Add diagnostic columns after the default required columns.
+  --help                Show this help text.
+
+Default Mark Shust mode:
+  Run this script from a Mark Shust Docker Magento project root or any directory.
+  The script uses bin/composer and bin/cli from the same project root.
+  Magento Composer files are detected from src/composer.json first, then composer.json.
+
+Temporary/local Composer project mode:
+  Pass the Composer project directory as the second positional argument.
+  The script uses --composer when provided, otherwise plain composer.
+  The script uses --php when provided, otherwise plain php.
+USAGE
+}
+
+# Print a recoverable warning without failing the whole audit.
+warn() {
+    printf 'Warning: %s\n' "$*" >&2
+}
+
+# Print progress information to stderr so stdout stays machine-readable.
+info() {
+    printf '%s\n' "$*" >&2
+}
+
+# Print a fatal error and exit nonzero for real execution failures.
+die() {
+    printf 'Error: %s\n' "$*" >&2
+    exit 1
+}
+
+# Remove temporary Composer/cache/query files created by this run.
+cleanup() {
+    if [[ -n "${TMP_DIR}" && -d "${TMP_DIR}" ]]; then
+        rm -rf "${TMP_DIR}"
+    fi
+}
+
+trap cleanup EXIT
+
+# Identify positional PHP version arguments such as 8.3 or 8.4.1.
+is_php_version() {
+    [[ "$1" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]
+}
+
+# Resolve a directory to an absolute physical path.
+abspath_dir() {
+    local path="$1"
+
+    [[ -d "${path}" ]] || die "Directory does not exist: ${path}"
+    (cd "${path}" && pwd -P)
+}
+
+# Normalize any PHP version string to major.minor for the dynamic CSV column.
+normalize_php_version() {
+    local raw="$1"
+
+    printf '%s\n' "${raw}" | sed -nE 's/.*([0-9]+)\.([0-9]+)(\.[0-9]+)?.*/\1.\2/p' | head -n 1
+}
+
+# Parse positional arguments and optional flags without assuming cwd.
+parse_args() {
+    local positional=()
+    local arg
+
+    for arg in "$@"; do
+        case "${arg}" in
+            --help)
+                usage
+                exit 0
+                ;;
+            --output=*)
+                OUTPUT_PATH="${arg#--output=}"
+                ;;
+            --composer=*)
+                COMPOSER_BIN="${arg#--composer=}"
+                ;;
+            --php=*)
+                PHP_BIN="${arg#--php=}"
+                ;;
+            --real-latest)
+                REAL_LATEST=1
+                ;;
+            --no-real-latest)
+                REAL_LATEST=0
+                ;;
+            --include-platform)
+                INCLUDE_PLATFORM=1
+                ;;
+            --extra-columns)
+                EXTRA_COLUMNS=1
+                ;;
+            --*)
+                die "Unknown option: ${arg}"
+                ;;
+            *)
+                positional+=("${arg}")
+                ;;
+        esac
+    done
+
+    if ((${#positional[@]} > 2)); then
+        die "Too many positional arguments"
+    fi
+
+    if ((${#positional[@]} >= 1)); then
+        if is_php_version "${positional[0]}"; then
+            TARGET_PHP_ARG="${positional[0]}"
+        else
+            PROJECT_DIR_ARG="${positional[0]}"
+        fi
+    fi
+
+    if ((${#positional[@]} == 2)); then
+        PROJECT_DIR_ARG="${positional[1]}"
+    fi
+}
+
+# Locate the Composer project, preferring Mark Shust src/ unless a path is passed.
+detect_composer_project_dir() {
+    if [[ -n "${PROJECT_DIR_ARG}" ]]; then
+        LOCAL_PROJECT_MODE=1
+        COMPOSER_PROJECT_DIR="$(abspath_dir "${PROJECT_DIR_ARG}")"
+    elif [[ -f "${PROJECT_ROOT}/src/composer.json" ]]; then
+        COMPOSER_PROJECT_DIR="${PROJECT_ROOT}/src"
+    elif [[ -f "${PROJECT_ROOT}/composer.json" ]]; then
+        COMPOSER_PROJECT_DIR="${PROJECT_ROOT}"
+    else
+        die "Could not find composer.json in ${PROJECT_ROOT}/src or ${PROJECT_ROOT}"
+    fi
+
+    COMPOSER_JSON_PATH="${COMPOSER_PROJECT_DIR}/composer.json"
+    COMPOSER_LOCK_PATH="${COMPOSER_PROJECT_DIR}/composer.lock"
+
+    [[ -f "${COMPOSER_JSON_PATH}" ]] || die "Missing composer.json: ${COMPOSER_JSON_PATH}"
+}
+
+# Choose Composer execution mode, including direct PHAR support through PHP.
+select_composer_command() {
+    if ((LOCAL_PROJECT_MODE)); then
+        if [[ -z "${COMPOSER_BIN}" ]]; then
+            COMPOSER_BIN="composer"
+        fi
+    elif [[ -z "${COMPOSER_BIN}" ]]; then
+        COMPOSER_BIN="${PROJECT_ROOT}/bin/composer"
+    fi
+
+    if [[ "${COMPOSER_BIN}" == *.phar ]]; then
+        COMPOSER_IS_PHAR=1
+    fi
+
+    if [[ "${COMPOSER_IS_PHAR}" -eq 1 && ! -f "${COMPOSER_BIN}" ]]; then
+        die "Composer PHAR does not exist: ${COMPOSER_BIN}"
+    fi
+
+    if [[ "${COMPOSER_IS_PHAR}" -eq 0 && "${COMPOSER_BIN}" == */* && ! -x "${COMPOSER_BIN}" ]]; then
+        die "Composer command is not executable: ${COMPOSER_BIN}"
+    fi
+}
+
+# Choose the PHP runtime used for inline JSON, CSV, and semver helpers.
+select_php_command() {
+    if [[ -n "${PHP_BIN}" ]]; then
+        PHP_RUNNER_MODE="host"
+        return
+    fi
+
+    if ((LOCAL_PROJECT_MODE)); then
+        PHP_BIN="php"
+        PHP_RUNNER_MODE="host"
+        return
+    fi
+
+    if command -v php >/dev/null 2>&1; then
+        PHP_BIN="php"
+        PHP_RUNNER_MODE="host"
+    else
+        PHP_BIN="${PROJECT_ROOT}/bin/cli php"
+        PHP_RUNNER_MODE="container"
+    fi
+}
+
+# Map host paths to container paths when helper PHP must run through bin/cli.
+map_path_for_php() {
+    local host_path="$1"
+    local relative_path
+
+    if [[ "${PHP_RUNNER_MODE}" != "container" ]]; then
+        printf '%s\n' "${host_path}"
+        return
+    fi
+
+    if [[ "${COMPOSER_PROJECT_DIR}" == "${PROJECT_ROOT}/src" ]]; then
+        relative_path="${host_path#"${COMPOSER_PROJECT_DIR}"}"
+        printf '/var/www/html%s\n' "${relative_path}"
+        return
+    fi
+
+    printf '%s\n' "${host_path}"
+}
+
+# Prepare composer.json, composer.lock, and project paths for the chosen PHP runtime.
+configure_php_paths() {
+    PHP_COMPOSER_DIR="$(map_path_for_php "${COMPOSER_PROJECT_DIR}")"
+    PHP_COMPOSER_JSON_PATH="$(map_path_for_php "${COMPOSER_JSON_PATH}")"
+    PHP_COMPOSER_LOCK_PATH="$(map_path_for_php "${COMPOSER_LOCK_PATH}")"
+}
+
+# Execute a PHP snippet with arguments using either host PHP or Mark Shust bin/cli.
+run_php_code() {
+    local code="$1"
+    shift
+
+    if [[ "${PHP_RUNNER_MODE}" == "container" ]]; then
+        (cd "${PROJECT_ROOT}" && ${PHP_BIN} -r "${code}" -- "$@")
+    else
+        ${PHP_BIN} -r "${code}" -- "$@"
+    fi
+}
+
+# Run Composer read-only commands with isolated cache/home/vendor directories.
+run_composer() {
+    local composer_cache_dir="${TMP_DIR}/composer-cache"
+    local composer_home_dir="${TMP_DIR}/composer-home"
+    local composer_vendor_dir="${TMP_DIR}/composer-vendor"
+    local -a composer_env=()
+
+    mkdir -p "${composer_cache_dir}" "${composer_home_dir}"
+    composer_env+=("COMPOSER_CACHE_DIR=${composer_cache_dir}" "COMPOSER_HOME=${composer_home_dir}")
+
+    if [[ ! -d "${COMPOSER_PROJECT_DIR}/vendor/composer" ]]; then
+        mkdir -p "${composer_vendor_dir}"
+        composer_env+=("COMPOSER_VENDOR_DIR=${composer_vendor_dir}")
+    fi
+
+    if ((LOCAL_PROJECT_MODE)); then
+        if [[ "${COMPOSER_IS_PHAR}" -eq 1 ]]; then
+            (cd "${COMPOSER_PROJECT_DIR}" && env "${composer_env[@]}" "${PHP_BIN}" "${COMPOSER_BIN}" "$@")
+        else
+            (cd "${COMPOSER_PROJECT_DIR}" && env "${composer_env[@]}" "${COMPOSER_BIN}" "$@")
+        fi
+    else
+        (cd "${PROJECT_ROOT}" && env "${composer_env[@]}" "${COMPOSER_BIN}" "$@")
+    fi
+}
+
+# Extract the PHP image major.minor tag from a Mark Shust compose file.
+detect_target_php_from_compose_file() {
+    local file="$1"
+
+    [[ -f "${file}" ]] || return 1
+
+    sed -nE 's/^[[:space:]]*image:[[:space:]]*.*magento-php:([0-9]+\.[0-9]+).*/\1/p' "${file}" | head -n 1
+}
+
+# Detect PHP major.minor from local PHP or the Mark Shust PHP container.
+detect_target_php_from_runtime() {
+    local version_output=""
+
+    if ((LOCAL_PROJECT_MODE)); then
+        if version_output="$(${PHP_BIN} --version 2>/dev/null)"; then
+            normalize_php_version "${version_output}"
+            return 0
+        fi
+    elif version_output="$(cd "${PROJECT_ROOT}" && "${PROJECT_ROOT}/bin/cli" php --version 2>/dev/null)"; then
+        normalize_php_version "${version_output}"
+        return 0
+    fi
+
+    return 1
+}
+
+# Resolve the target PHP version from argument, compose config, then runtime.
+detect_target_php() {
+    local detected=""
+
+    if [[ -n "${TARGET_PHP_ARG}" ]]; then
+        detected="$(normalize_php_version "${TARGET_PHP_ARG}")"
+    fi
+
+    if [[ -z "${detected}" && ! "${LOCAL_PROJECT_MODE}" -eq 1 ]]; then
+        detected="$(detect_target_php_from_compose_file "${PROJECT_ROOT}/compose.versions.yaml" || true)"
+    fi
+
+    if [[ -z "${detected}" && ! "${LOCAL_PROJECT_MODE}" -eq 1 ]]; then
+        detected="$(detect_target_php_from_compose_file "${PROJECT_ROOT}/compose.yaml" || true)"
+    fi
+
+    if [[ -z "${detected}" ]]; then
+        detected="$(detect_target_php_from_runtime || true)"
+    fi
+
+    [[ -n "${detected}" ]] || die "Could not detect target PHP version; pass it explicitly, for example: ${SCRIPT_NAME} 8.4"
+    TARGET_PHP_ARG="${detected}"
+}
+
+# Resolve and create the CSV output location.
+configure_output_path() {
+    local timestamp
+    local output_dir
+
+    timestamp="$(date '+%Y%m%d-%H%M%S')"
+
+    if [[ -z "${OUTPUT_PATH}" ]]; then
+        if ((LOCAL_PROJECT_MODE)); then
+            OUTPUT_PATH="$(pwd -P)/composer-require-audit-${timestamp}.csv"
+        elif [[ -d "${COMPOSER_PROJECT_DIR}/var" ]]; then
+            OUTPUT_PATH="${COMPOSER_PROJECT_DIR}/var/report/composer-require-audit-${timestamp}.csv"
+        else
+            OUTPUT_PATH="$(pwd -P)/composer-require-audit-${timestamp}.csv"
+        fi
+    elif [[ "${OUTPUT_PATH}" != /* ]]; then
+        OUTPUT_PATH="$(pwd -P)/${OUTPUT_PATH}"
+    fi
+
+    output_dir="$(dirname "${OUTPUT_PATH}")"
+    mkdir -p "${output_dir}"
+    PHP_OUTPUT_PATH="$(map_path_for_php "${OUTPUT_PATH}")"
+}
+
+# Create temporary storage readable by the selected PHP runtime.
+configure_tmp_dir() {
+    if [[ "${PHP_RUNNER_MODE}" == "container" ]]; then
+        mkdir -p "${COMPOSER_PROJECT_DIR}/var/tmp"
+        TMP_DIR="$(mktemp -d "${COMPOSER_PROJECT_DIR}/var/tmp/composer-require-audit.XXXXXX")"
+    else
+        TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/composer-require-audit.XXXXXX")"
+    fi
+
+    mkdir -p "${TMP_DIR}/packages"
+    PHP_TMP_DIR="$(map_path_for_php "${TMP_DIR}")"
+}
+
+# Read only root composer.json require keys, optionally including platform packages.
+read_root_require_packages() {
+    local package_file="${TMP_DIR}/root-require.tsv"
+    local code
+
+    read -r -d '' code <<'PHP' || true
+if (!function_exists('str_starts_with')) {
+    function str_starts_with(string $haystack, string $needle): bool
+    {
+        return $needle === '' || strpos($haystack, $needle) === 0;
+    }
+}
+$composerJson = $argv[1];
+$includePlatform = $argv[2] === '1';
+$data = json_decode((string) file_get_contents($composerJson), true);
+if (!is_array($data)) {
+    fwrite(STDERR, "Could not parse composer.json\n");
+    exit(1);
+}
+$requires = $data['require'] ?? [];
+foreach ($requires as $package => $constraint) {
+    $isPlatform = $package === 'php'
+        || str_starts_with($package, 'ext-')
+        || str_starts_with($package, 'lib-')
+        || $package === 'composer-plugin-api'
+        || $package === 'composer-runtime-api';
+    if (!$includePlatform && $isPlatform) {
+        continue;
+    }
+    $constraint = str_replace(["\t", "\r", "\n"], ' ', (string) $constraint);
+    echo $package . "\t" . $constraint . PHP_EOL;
+}
+PHP
+
+    run_php_code "${code}" "${PHP_COMPOSER_JSON_PATH}" "${INCLUDE_PLATFORM}" > "${package_file}"
+    printf '%s\n' "${package_file}"
+}
+
+# Collect Composer metadata and available versions for each root require package.
+collect_composer_data() {
+    local package_file="$1"
+    local index=0
+    local total
+    local package
+    local constraint
+    local package_dir
+    local stderr_file
+
+    total="$(wc -l < "${package_file}" | tr -d '[:space:]')"
+
+    while IFS=$'\t' read -r -u 3 package constraint || [[ -n "${package}" ]]; do
+        [[ -n "${package}" ]] || continue
+
+        index=$((index + 1))
+        info "Collecting Composer data [${index}/${total}]: ${package}"
+        package_dir="${TMP_DIR}/packages/${index}"
+        mkdir -p "${package_dir}"
+        printf '%s\n' "${package}" > "${package_dir}/package"
+        printf '%s\n' "${constraint}" > "${package_dir}/constraint"
+
+        stderr_file="${package_dir}/show.err"
+        if [[ -f "${COMPOSER_PROJECT_DIR}/vendor/composer/installed.json" || -f "${COMPOSER_PROJECT_DIR}/vendor/composer/installed.php" ]]; then
+            if ! run_composer --no-plugins show "${package}" --format=json > "${package_dir}/show.json" 2> "${stderr_file}"; then
+                warn "composer show failed for ${package}; continuing with lock metadata"
+                : > "${package_dir}/show.json"
+            fi
+        else
+            : > "${package_dir}/show.json"
+        fi
+
+        stderr_file="${package_dir}/all.err"
+        if ! run_composer --no-plugins show --all "${package}" --format=json > "${package_dir}/all.json" 2> "${stderr_file}"; then
+            warn "composer show --all --format=json failed for ${package}; trying text output"
+            : > "${package_dir}/all.json"
+            if ! run_composer --no-plugins show --all "${package}" > "${package_dir}/all.txt" 2>> "${stderr_file}"; then
+                warn "composer show --all failed for ${package}; available versions will be unknown"
+                : > "${package_dir}/all.txt"
+            fi
+        fi
+    done 3< "${package_file}"
+}
+
+# Generate the final CSV using lock metadata, Composer query results, and helpers.
+write_report() {
+    local code
+
+    read -r -d '' code <<'PHP' || true
+if (!function_exists('str_contains')) {
+    function str_contains(string $haystack, string $needle): bool
+    {
+        return $needle === '' || strpos($haystack, $needle) !== false;
+    }
+}
+if (!function_exists('str_starts_with')) {
+    function str_starts_with(string $haystack, string $needle): bool
+    {
+        return $needle === '' || strpos($haystack, $needle) === 0;
+    }
+}
+if (!function_exists('str_ends_with')) {
+    function str_ends_with(string $haystack, string $needle): bool
+    {
+        return $needle === '' || substr($haystack, -strlen($needle)) === $needle;
+    }
+}
+$composerDir = $argv[1];
+$composerJsonPath = $argv[2];
+$composerLockPath = $argv[3];
+$tmpDir = $argv[4];
+$outputPath = $argv[5];
+$targetPhp = $argv[6];
+$realLatestEnabled = $argv[7] === '1';
+$extraColumns = $argv[8] === '1';
+$projectRoot = $argv[9];
+
+function warning(string $message): void
+{
+    fwrite(STDERR, "Warning: {$message}\n");
+}
+
+function read_json_file(string $path): array
+{
+    if (!is_file($path) || filesize($path) === 0) {
+        return [];
+    }
+
+    $data = json_decode((string) file_get_contents($path), true);
+    return is_array($data) ? $data : [];
+}
+
+function clean_version(string $version): string
+{
+    $version = trim($version);
+    $version = ltrim($version, '* ');
+    return preg_replace('/^v(?=\d)/i', '', $version) ?? $version;
+}
+
+function is_stable_version(string $version): bool
+{
+    $version = clean_version($version);
+    return preg_match('/^\d+(?:\.\d+){0,3}$/', $version) === 1;
+}
+
+function highest_stable_version(array $versions): string
+{
+    $highest = '';
+
+    foreach ($versions as $version) {
+        $version = clean_version((string) $version);
+        if (!is_stable_version($version)) {
+            continue;
+        }
+        if ($highest === '' || version_compare($version, $highest, '>')) {
+            $highest = $version;
+        }
+    }
+
+    return $highest;
+}
+
+function versions_from_text(string $text): array
+{
+    $versions = [];
+
+    if (preg_match('/^versions\s*:\s*(.+)$/mi', $text, $match)) {
+        foreach (preg_split('/,\s*/', trim($match[1])) ?: [] as $version) {
+            $versions[] = trim($version);
+        }
+    }
+
+    if (!$versions && preg_match_all('/\bv?\d+\.\d+(?:\.\d+){0,2}\b/', $text, $matches)) {
+        $versions = $matches[0];
+    }
+
+    return $versions;
+}
+
+function normalize_url(string $url): string
+{
+    $url = trim($url);
+    if (preg_match('/^git@([^:]+):(.+?)(?:\.git)?$/', $url, $match)) {
+        return 'https://' . $match[1] . '/' . $match[2];
+    }
+    if (str_ends_with($url, '.git')) {
+        return substr($url, 0, -4);
+    }
+    return $url;
+}
+
+function host_from_url(string $url): string
+{
+    $url = normalize_url($url);
+    $host = parse_url($url, PHP_URL_HOST);
+    return is_string($host) ? strtolower($host) : '';
+}
+
+function collect_urls(array $package): array
+{
+    $urls = [];
+    foreach ([
+        $package['homepage'] ?? '',
+        $package['support']['source'] ?? '',
+        $package['support']['docs'] ?? '',
+        $package['support']['issues'] ?? '',
+        $package['source']['url'] ?? '',
+        $package['dist']['url'] ?? '',
+        $package['notification-url'] ?? '',
+    ] as $url) {
+        if (is_string($url) && $url !== '') {
+            $urls[] = normalize_url($url);
+        }
+    }
+
+    return array_values(array_unique($urls));
+}
+
+function path_matches_artifact_repo(string $distUrl, array $artifactUrls): bool
+{
+    $distUrl = ltrim($distUrl, './');
+
+    foreach ($artifactUrls as $artifactUrl) {
+        $artifactUrl = ltrim((string) $artifactUrl, './');
+        if ($artifactUrl !== '' && str_starts_with($distUrl, rtrim($artifactUrl, '/') . '/')) {
+            return true;
+        }
+    }
+
+    return str_contains($distUrl, 'lib/artifacts/');
+}
+
+function repository_hosts(array $repositories, string $type): array
+{
+    $hosts = [];
+    foreach ($repositories as $name => $repository) {
+        if (!is_array($repository) || ($repository['type'] ?? '') !== $type) {
+            continue;
+        }
+        $host = host_from_url((string) ($repository['url'] ?? ''));
+        if ($host !== '') {
+            $hosts[(string) $name] = $host;
+        }
+    }
+
+    return $hosts;
+}
+
+function classify_origin(array $package, array $repositories, array $artifactUrls): string
+{
+    $distUrl = (string) ($package['dist']['url'] ?? '');
+    if ($distUrl !== '' && path_matches_artifact_repo($distUrl, $artifactUrls)) {
+        return 'artifact';
+    }
+
+    $urls = collect_urls($package);
+    foreach ($urls as $url) {
+        $host = host_from_url($url);
+        if ($host === 'github.com' || $host === 'www.github.com' || $host === 'api.github.com') {
+            return 'github';
+        }
+        if ($host === 'bitbucket.org' || $host === 'www.bitbucket.org') {
+            return 'bitbucket';
+        }
+        if ($host === 'gitlab.com' || $host === 'www.gitlab.com') {
+            return 'gitlab';
+        }
+    }
+
+    foreach ($urls as $url) {
+        $host = host_from_url($url);
+        if ($host === 'repo.magento.com') {
+            return 'magento repo';
+        }
+    }
+
+    $vendorComposerHosts = repository_hosts($repositories, 'composer');
+    unset($vendorComposerHosts['packagist']);
+    foreach ($urls as $url) {
+        $host = host_from_url($url);
+        if ($host === '') {
+            continue;
+        }
+        foreach ($vendorComposerHosts as $repoName => $repoHost) {
+            if ($repoHost === 'repo.magento.com') {
+                continue;
+            }
+            if ($host === $repoHost || str_ends_with($host, '.' . $repoHost)) {
+                return 'vendor composer';
+            }
+        }
+    }
+
+    $vendor = explode('/', (string) ($package['name'] ?? ''), 2)[0] ?? '';
+    if ($vendor !== '' && isset($repositories[$vendor]) && is_array($repositories[$vendor]) && ($repositories[$vendor]['type'] ?? '') === 'composer') {
+        return ((string) ($repositories[$vendor]['url'] ?? '') === 'https://repo.magento.com/') ? 'magento repo' : 'vendor composer';
+    }
+
+    foreach ($urls as $url) {
+        $host = host_from_url($url);
+        if ($host === 'packagist.org' || $host === 'repo.packagist.org') {
+            return 'packagist';
+        }
+    }
+
+    if (($package['notification-url'] ?? '') === 'https://packagist.org/downloads/') {
+        return 'packagist';
+    }
+
+    return 'other';
+}
+
+function classify_type(string $packageName, string $origin): string
+{
+    if ($origin === 'artifact') {
+        return 'artifact';
+    }
+
+    $vendor = strtolower(explode('/', $packageName, 2)[0] ?? '');
+    if (in_array($vendor, ['magento', 'adobe-commerce', 'magento2'], true)) {
+        return 'Magento';
+    }
+
+    return '3rd party';
+}
+
+function classify_license_type(array $package, string $type, string $origin): string
+{
+    if ($type === 'Magento' || in_array($origin, ['github', 'gitlab', 'bitbucket', 'packagist'], true)) {
+        return 'free';
+    }
+
+    return 'N/A';
+}
+
+function preferred_url(array $package, string $realLatestUrl): string
+{
+    if ($realLatestUrl !== '') {
+        return $realLatestUrl;
+    }
+
+    foreach ([
+        $package['homepage'] ?? '',
+        $package['support']['source'] ?? '',
+        $package['support']['docs'] ?? '',
+        $package['source']['url'] ?? '',
+    ] as $url) {
+        if (is_string($url) && $url !== '' && !str_starts_with($url, 'lib/artifacts/')) {
+            return normalize_url($url);
+        }
+    }
+
+    return '';
+}
+
+function load_vendor_map_paths(string $composerDir, string $projectRoot): array
+{
+    $paths = [
+        rtrim($composerDir, '/') . '/.composer-require-audit-vendors.json',
+        rtrim($projectRoot, '/') . '/.composer-require-audit-vendors.json',
+    ];
+
+    return array_values(array_unique($paths));
+}
+
+function load_vendor_map(array $paths): array
+{
+    $map = [];
+    foreach ($paths as $path) {
+        if (!is_file($path)) {
+            continue;
+        }
+        $data = read_json_file($path);
+        if (isset($data['packages']) && is_array($data['packages'])) {
+            $map = array_replace_recursive($map, $data['packages']);
+        }
+        foreach ($data as $package => $value) {
+            if ($package === 'packages') {
+                continue;
+            }
+            $map[$package] = $value;
+        }
+    }
+
+    return $map;
+}
+
+function configured_vendor_url(string $packageName, array $vendorMap): string
+{
+    if (!array_key_exists($packageName, $vendorMap)) {
+        return '';
+    }
+
+    $entry = $vendorMap[$packageName];
+    if (is_string($entry)) {
+        return $entry;
+    }
+    if (is_array($entry) && isset($entry['url']) && is_string($entry['url'])) {
+        return $entry['url'];
+    }
+
+    return '';
+}
+
+function fetch_url(string $url): string
+{
+    $context = stream_context_create([
+        'http' => [
+            'timeout' => 12,
+            'user_agent' => 'composer-require-audit/1.0',
+        ],
+        'https' => [
+            'timeout' => 12,
+            'user_agent' => 'composer-require-audit/1.0',
+        ],
+    ]);
+
+    $html = @file_get_contents($url, false, $context);
+    return is_string($html) ? $html : '';
+}
+
+function parse_amasty_versions(string $html): array
+{
+    $versions = [];
+
+    if (preg_match_all('/\bVersion\s+v?(\d+\.\d+\.\d+(?:\.\d+)?)\b/i', $html, $matches)) {
+        $versions = array_merge($versions, $matches[1]);
+    }
+
+    if (preg_match_all('/\bv?(\d+\.\d+\.\d+(?:\.\d+)?)\s*[-–]\s*[A-Z][a-z]+\s+\d{1,2},\s+\d{4}\b/', $html, $matches)) {
+        $versions = array_merge($versions, $matches[1]);
+    }
+
+    if (!$versions && preg_match_all('/\bv?(\d+\.\d+\.\d+(?:\.\d+)?)\b/', $html, $matches)) {
+        $versions = array_merge($versions, $matches[1]);
+    }
+
+    return array_values(array_unique(array_filter($versions, 'is_stable_version')));
+}
+
+function detect_real_latest_version(string $packageName, array $package, array $vendorMap, bool $enabled): array
+{
+    if (!$enabled) {
+        return ['', '', ''];
+    }
+
+    $configuredUrl = configured_vendor_url($packageName, $vendorMap);
+    $candidateUrls = [];
+    if ($configuredUrl !== '') {
+        $candidateUrls[] = $configuredUrl;
+    }
+
+    foreach ([
+        $package['homepage'] ?? '',
+        $package['support']['source'] ?? '',
+        $package['support']['docs'] ?? '',
+    ] as $url) {
+        if (is_string($url) && str_contains($url, 'amasty.com')) {
+            $candidateUrls[] = $url;
+        }
+    }
+
+    if (!str_starts_with($packageName, 'amasty/')) {
+        return ['', $configuredUrl, ''];
+    }
+
+    foreach (array_values(array_unique($candidateUrls)) as $url) {
+        $html = fetch_url($url);
+        if ($html === '') {
+            warning("could not fetch vendor page for {$packageName}: {$url}");
+            continue;
+        }
+        $latest = highest_stable_version(parse_amasty_versions($html));
+        if ($latest !== '') {
+            return [$latest, $url, ''];
+        }
+    }
+
+    return ['', $configuredUrl, $configuredUrl !== '' ? 'could not determine real latest' : 'no vendor URL configured'];
+}
+
+function package_php_constraint(array $lockPackage, array $showPackage): string
+{
+    foreach ([
+        $lockPackage['require']['php'] ?? null,
+        $lockPackage['requires']['php'] ?? null,
+        $showPackage['require']['php'] ?? null,
+        $showPackage['requires']['php'] ?? null,
+    ] as $constraint) {
+        if (is_string($constraint) && $constraint !== '') {
+            return $constraint;
+        }
+    }
+
+    return '';
+}
+
+function normalize_constraint_version(string $version): string
+{
+    $version = clean_version($version);
+    $parts = explode('.', $version);
+    while (count($parts) < 3) {
+        $parts[] = '0';
+    }
+
+    return implode('.', array_slice($parts, 0, 3));
+}
+
+function composer_satisfies(string $version, string $constraint): ?bool
+{
+    if ($constraint === '' || $constraint === '*') {
+        return true;
+    }
+
+    if (class_exists('Composer\Semver\Semver')) {
+        try {
+            return Composer\Semver\Semver::satisfies(normalize_constraint_version($version), $constraint);
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    return null;
+}
+
+function compare_constraint(string $version, string $operator, string $constraintVersion): bool
+{
+    return version_compare(normalize_constraint_version($version), normalize_constraint_version($constraintVersion), $operator);
+}
+
+function fallback_satisfies_and(string $version, string $andConstraint): ?bool
+{
+    $tokens = preg_split('/(?:,|\s+)+/', trim($andConstraint)) ?: [];
+    foreach ($tokens as $token) {
+        $token = trim($token);
+        if ($token === '' || $token === '*') {
+            continue;
+        }
+
+        if (preg_match('/^(>=|>|<=|<|=|==)?\s*v?(\d+(?:\.\d+){0,2})(?:\.\*)?$/', $token, $match)) {
+            $operator = $match[1] !== '' ? $match[1] : '==';
+            $operator = $operator === '=' ? '==' : $operator;
+            if (!compare_constraint($version, $operator, $match[2])) {
+                return false;
+            }
+            continue;
+        }
+
+        if (preg_match('/^\^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?$/', $token, $match)) {
+            $major = (int) $match[1];
+            $minor = isset($match[2]) && $match[2] !== '' ? (int) $match[2] : 0;
+            $patch = isset($match[3]) && $match[3] !== '' ? (int) $match[3] : 0;
+            $lower = "{$major}.{$minor}.{$patch}";
+            $upper = $major > 0 ? ($major + 1) . '.0.0' : '0.' . ($minor + 1) . '.0';
+            if (!compare_constraint($version, '>=', $lower) || !compare_constraint($version, '<', $upper)) {
+                return false;
+            }
+            continue;
+        }
+
+        if (preg_match('/^~v?(\d+)\.(\d+)(?:\.(\d+))?$/', $token, $match)) {
+            $major = (int) $match[1];
+            $minor = (int) $match[2];
+            $patch = isset($match[3]) && $match[3] !== '' ? (int) $match[3] : 0;
+            $lower = "{$major}.{$minor}.{$patch}";
+            $upper = isset($match[3]) && $match[3] !== '' ? "{$major}." . ($minor + 1) . '.0' : ($major + 1) . '.0.0';
+            if (!compare_constraint($version, '>=', $lower) || !compare_constraint($version, '<', $upper)) {
+                return false;
+            }
+            continue;
+        }
+
+        return null;
+    }
+
+    return true;
+}
+
+function fallback_satisfies(string $version, string $constraint): ?bool
+{
+    foreach (preg_split('/\s*\|\|?\s*/', $constraint) ?: [] as $orConstraint) {
+        $result = fallback_satisfies_and($version, $orConstraint);
+        if ($result === true) {
+            return true;
+        }
+        if ($result === null) {
+            return null;
+        }
+    }
+
+    return false;
+}
+
+function satisfies_constraint(string $version, string $constraint): string
+{
+    $result = composer_satisfies($version, $constraint);
+    if ($result === null) {
+        $result = fallback_satisfies($version, $constraint);
+    }
+    if ($result === null) {
+        return 'unknown';
+    }
+
+    return $result ? 'yes' : 'no';
+}
+
+function compare_php_limits(string $first, string $second): int
+{
+    return version_compare(str_replace('.x', '.999', $first), str_replace('.x', '.999', $second));
+}
+
+function max_php_version_for_range(string $range): string
+{
+    $range = trim($range);
+    $limits = [];
+
+    if (preg_match('/^v?(\d+)(?:\.(\d+|\*))?(?:\.(?:\d+|\*))?$/', $range, $match)) {
+        $minor = $match[2] ?? '*';
+        return $match[1] . '.' . ($minor === '*' ? 'x' : $minor);
+    }
+
+    if (preg_match('/\s-\s+v?(\d+)(?:\.(\d+))?/', $range, $match)) {
+        $limits[] = $match[1] . '.' . ($match[2] ?? 'x');
+    }
+
+    if (preg_match_all('/\^\s*v?(\d+)/', $range, $matches)) {
+        foreach ($matches[1] as $major) {
+            $limits[] = $major . '.x';
+        }
+    }
+
+    if (preg_match_all('/~\s*v?(\d+)(?:\.(\d+))?(\.\d+)?/', $range, $matches, PREG_SET_ORDER)) {
+        foreach ($matches as $match) {
+            $limits[] = $match[1] . '.' . (isset($match[3]) ? $match[2] : 'x');
+        }
+    }
+
+    if (preg_match_all('/(<=|<)\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/', $range, $matches, PREG_SET_ORDER)) {
+        foreach ($matches as $match) {
+            $major = (int) $match[2];
+            $minor = isset($match[3]) ? (int) $match[3] : null;
+            $patch = (int) ($match[4] ?? 0);
+
+            if ($match[1] === '<=') {
+                $limits[] = $major . '.' . ($minor ?? 'x');
+            } elseif ($patch > 0) {
+                $limits[] = $major . '.' . $minor;
+            } elseif ($minor !== null && $minor > 0) {
+                $limits[] = $major . '.' . ($minor - 1);
+            } elseif ($major > 0) {
+                $limits[] = ($major - 1) . '.x';
+            }
+        }
+    }
+
+    if (!$limits) {
+        return 'unknown';
+    }
+
+    usort($limits, 'compare_php_limits');
+    return $limits[0];
+}
+
+function max_supported_php_version(string $constraint): string
+{
+    $highest = 'unknown';
+
+    foreach (preg_split('/\s*\|\|?\s*/', trim($constraint)) ?: [] as $range) {
+        $limit = max_php_version_for_range($range);
+        if ($limit === 'unknown') {
+            return 'unknown';
+        }
+        if ($highest === 'unknown' || compare_php_limits($limit, $highest) > 0) {
+            $highest = $limit;
+        }
+    }
+
+    return $highest;
+}
+
+function load_autoload(string $composerDir): void
+{
+    $autoload = rtrim($composerDir, '/') . '/vendor/autoload.php';
+    if (is_file($autoload)) {
+        require_once $autoload;
+    }
+}
+
+function csv_write(string $path, array $header, array $rows): void
+{
+    $handle = fopen($path, 'wb');
+    if (!$handle) {
+        throw new RuntimeException("Could not open output file: {$path}");
+    }
+
+    fputcsv($handle, $header);
+    foreach ($rows as $row) {
+        fputcsv($handle, $row);
+    }
+    fclose($handle);
+}
+
+$composerJson = read_json_file($composerJsonPath);
+$composerLock = is_file($composerLockPath) ? read_json_file($composerLockPath) : [];
+$repositories = $composerJson['repositories'] ?? [];
+$artifactUrls = [];
+foreach ($repositories as $repository) {
+    if (is_array($repository) && ($repository['type'] ?? '') === 'artifact') {
+        $artifactUrls[] = (string) ($repository['url'] ?? '');
+    }
+}
+
+load_autoload($composerDir);
+$vendorMap = load_vendor_map(load_vendor_map_paths($composerDir, $projectRoot));
+
+$lockPackages = [];
+foreach ($composerLock['packages'] ?? [] as $package) {
+    if (is_array($package) && isset($package['name'])) {
+        $lockPackages[(string) $package['name']] = $package;
+    }
+}
+
+$packageDirs = glob(rtrim($tmpDir, '/') . '/packages/*', GLOB_ONLYDIR) ?: [];
+sort($packageDirs, SORT_NATURAL);
+
+$header = [
+    'package',
+    'name',
+    'type',
+    'origin',
+    'license_type',
+    'url',
+    'current_version',
+    'max_available_version',
+    'real_last_version',
+    'is_available_to_update_to_real_latest_version',
+    'max_supported_php_version',
+    'is_supported_update_to_php_' . $targetPhp,
+];
+if ($extraColumns) {
+    $header = array_merge($header, ['constraint', 'composer_type', 'current_php_constraint', 'notes']);
+}
+
+$rows = [];
+foreach ($packageDirs as $packageDir) {
+    $packageName = trim((string) @file_get_contents($packageDir . '/package'));
+    $constraint = trim((string) @file_get_contents($packageDir . '/constraint'));
+    if ($packageName === '') {
+        continue;
+    }
+
+    $lockPackage = $lockPackages[$packageName] ?? [];
+    $showPackage = read_json_file($packageDir . '/show.json');
+    $allJson = read_json_file($packageDir . '/all.json');
+    $allText = is_file($packageDir . '/all.txt') ? (string) file_get_contents($packageDir . '/all.txt') : '';
+    $metadata = array_replace_recursive($lockPackage, $showPackage);
+    $metadata['name'] = $packageName;
+
+    $versions = [];
+    if (isset($allJson['versions']) && is_array($allJson['versions'])) {
+        $versions = $allJson['versions'];
+    } elseif ($allText !== '') {
+        $versions = versions_from_text($allText);
+    }
+
+    $name = (string) ($showPackage['description'] ?? $lockPackage['description'] ?? $showPackage['name'] ?? $packageName);
+    $currentVersion = clean_version((string) ($lockPackage['version'] ?? $showPackage['version'] ?? ''));
+    $maxAvailableVersion = highest_stable_version($versions);
+    [$realLatestVersion, $realLatestUrl, $realLatestNote] = detect_real_latest_version($packageName, $metadata, $vendorMap, $realLatestEnabled);
+
+    $origin = classify_origin($metadata, $repositories, $artifactUrls);
+    $type = classify_type($packageName, $origin);
+    $licenseType = classify_license_type($metadata, $type, $origin);
+    $url = preferred_url($metadata, $realLatestUrl);
+    $phpConstraint = package_php_constraint($lockPackage, $showPackage);
+    $maxPhp = max_supported_php_version($phpConstraint);
+    $targetSupported = $phpConstraint !== '' ? satisfies_constraint($targetPhp . '.0', $phpConstraint) : 'unknown';
+
+    if ($realLatestVersion === '') {
+        $availableToRealLatest = 'unknown';
+    } else {
+        $normalizedVersions = array_map('clean_version', $versions);
+        $isVisible = in_array(clean_version($realLatestVersion), $normalizedVersions, true);
+        $constraintResult = $constraint !== '' ? satisfies_constraint($realLatestVersion, $constraint) : 'unknown';
+        $availableToRealLatest = $isVisible && $constraintResult !== 'no' ? 'yes' : 'no';
+    }
+
+    $notes = [];
+    if (!$lockPackage) {
+        $notes[] = 'no lock entry';
+    }
+    if ($maxAvailableVersion === '') {
+        $notes[] = 'available versions unknown';
+    }
+    if ($realLatestNote !== '') {
+        $notes[] = $realLatestNote;
+    }
+    if (str_starts_with(strtolower($currentVersion), 'dev-')) {
+        $notes[] = 'dev version installed';
+    }
+
+    $row = [
+        $packageName,
+        $name,
+        $type,
+        $origin,
+        $licenseType,
+        $url,
+        $currentVersion,
+        $maxAvailableVersion,
+        $realLatestVersion,
+        $availableToRealLatest,
+        $maxPhp,
+        $targetSupported,
+    ];
+
+    if ($extraColumns) {
+        $row = array_merge($row, [
+            $constraint,
+            (string) ($lockPackage['type'] ?? $showPackage['type'] ?? ''),
+            $phpConstraint,
+            implode('; ', $notes),
+        ]);
+    }
+
+    $rows[] = $row;
+}
+
+csv_write($outputPath, $header, $rows);
+PHP
+
+    run_php_code "${code}" "${PHP_COMPOSER_DIR}" "${PHP_COMPOSER_JSON_PATH}" "${PHP_COMPOSER_LOCK_PATH}" "${PHP_TMP_DIR}" "${PHP_OUTPUT_PATH}" "${TARGET_PHP_ARG}" "${REAL_LATEST}" "${EXTRA_COLUMNS}" "${PROJECT_ROOT}"
+}
+
+# Orchestrate argument parsing, collection, CSV generation, and final output.
+main() {
+    local package_file
+    local package_count
+
+    parse_args "$@"
+    detect_composer_project_dir
+    select_php_command
+    select_composer_command
+    configure_php_paths
+    detect_target_php
+    configure_output_path
+    configure_tmp_dir
+
+    info "Composer project: ${COMPOSER_PROJECT_DIR}"
+    info "Target PHP: ${TARGET_PHP_ARG}"
+    info "Output CSV: ${OUTPUT_PATH}"
+
+    package_file="$(read_root_require_packages)"
+    package_count="$(wc -l < "${package_file}" | tr -d '[:space:]')"
+    info "Root require packages to audit: ${package_count}"
+    collect_composer_data "${package_file}"
+    info "Writing CSV report"
+    write_report
+
+    printf 'CSV report written to: %s\n' "${OUTPUT_PATH}"
+}
+
+main "$@"

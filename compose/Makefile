@@ -29,6 +29,7 @@ help:
 	@echo "$(call format,clinotty,'Run any CLI command with no TTY.')"
 	@echo "$(call format,cliq,'Run any CLI command but pipe all output to /dev/null.')"
 	@echo "$(call format,composer,'Run the composer binary.')"
+	@echo "$(call format,composer-require-audit,'Report versions and PHP support of the required Composer packages as CSV.')"
 	@echo "$(call format,configure-linux,'Adds the Docker container IP address to /etc/hosts if not already present. Optionally enables port 9003 for Xdebug.')"
 	@echo "$(call format,copyfromcontainer,'Copy folders or files from container to host.')"
 	@echo "$(call format,copytocontainer,'Copy folders or files from host to container.')"
@@ -40,6 +41,7 @@ help:
 	@echo "$(call format,dev-urn-catalog-generate,'Generate URNs for PHPStorm and remap paths to local host.')"
 	@echo "$(call format,devconsole,'Alias for n98-magerun2 dev:console.')"
 	@echo "$(call format,docker-compose,'Support V1 (\`docker-compose\`) and V2 (\`docker compose\`) docker compose command$(comma) and use custom configuration files.')"
+	@echo "$(call format,docker-db-space,'Measure or shrink the database volumes of Docker projects.')"
 	@echo "$(call format,docker-start,'Start the Docker application (either Orbstack or Docker Desktop).')"
 	@echo "$(call format,docker-stats,'Display status for CPU$(comma) memory usage$(comma) and memory limit of currently-running Docker containers.')"
 	@echo "$(call format,download,'Download & extract specific Magento version to the src directory.')"
@@ -82,6 +84,7 @@ help:
 	@echo "$(call format,restart,'Stop and then start all containers.')"
 	@echo "$(call format,root,'Run any CLI command as root without going into the bash prompt.')"
 	@echo "$(call format,rootnotty,'Run any CLI command as root with no TTY.')"
+	@echo "$(call format,security-scan,'Check installed modules for known vulnerabilities with MageVulnDB.')"
 	@echo "$(call format,setup,'Run the Magento setup process$(comma) with optional domain name.')"
 	@echo "$(call format,setup-composer-auth,'Setup authentication credentials for Composer.')"
 	@echo "$(call format,setup-domain,'Setup Magento domain name.')"
@@ -139,6 +142,9 @@ composer:
 configure-linux:
 	@./bin/configure-linux
 
+composer-require-audit:
+	@./bin/composer-require-audit $(call args)
+
 copyfromcontainer:
 	@./bin/copyfromcontainer $(call args)
 
@@ -166,6 +172,9 @@ devconsole:
 docker-compose:
 	@./bin/docker-compose
 	
+docker-db-space:
+	@./bin/docker-db-space $(call args)
+
 docker-stats:
 	@./bin/docker-stats
 	
@@ -282,6 +291,9 @@ root:
 
 rootnotty:
 	@./bin/rootnotty $(call args)
+
+security-scan:
+	@./bin/security-scan $(call args)
 
 setup:
 	@./bin/setup $(call args)

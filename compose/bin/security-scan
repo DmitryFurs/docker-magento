@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+PLUGIN_COMMIT="ed417ca72a90fff12a6c586279621b177c67ae73"
+PLUGIN_URL="https://codeload.github.com/sansecio/magevulndb/tar.gz/${PLUGIN_COMMIT}"
+MODULE_DIR="/tmp/magerun2-modules-${PLUGIN_COMMIT}"
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    cat <<'USAGE'
+Usage: bin/security-scan [-q]
+
+Check the installed Magento modules against the Magento Vulnerability Database
+(https://github.com/sansecio/magevulndb) with n98-magerun2. Nothing is changed
+in the project. The vulnerability list is downloaded on every run.
+
+Modules without a version in their composer.json are reported with the
+setup_version from module.xml, so confirm a finding in composer.lock.
+
+Options:
+  -q    Print the findings only, one per line
+
+Exit codes:
+  0    No known vulnerable modules found
+  1    Vulnerable modules found
+  2    The scan could not run
+USAGE
+    exit 0
+fi
+
+if ! bin/cliq true </dev/null; then
+    echo "The phpfpm container is not running. Run bin/start first." >&2
+    exit 2
+fi
+
+if ! bin/cliq test -f "${MODULE_DIR}/magevulndb/n98-magerun2.yaml" </dev/null; then
+    echo "Downloading the MageVulnDB plugin, just a moment..." >&2
+    # shellcheck disable=SC2016
+    if ! bin/clinotty bash -c '
+        set -euo pipefail
+        rm -rf "$2"
+        mkdir -p "$2.tmp"
+        curl -fsSL "$1" | tar -xz -C "$2.tmp" --strip-components=1
+        mkdir -p "$2"
+        mv "$2.tmp" "$2/magevulndb"
+    ' _ "$PLUGIN_URL" "$MODULE_DIR" </dev/null; then
+        echo "Could not download the MageVulnDB plugin." >&2
+        exit 2
+    fi
+fi
+
+if ! bin/n98-magerun2 --add-module-dir="$MODULE_DIR" help dev:module:security >/dev/null 2>&1 </dev/null; then
+    echo "n98-magerun2 could not load the MageVulnDB plugin." >&2
+    exit 2
+fi
+
+bin/n98-magerun2 --add-module-dir="$MODULE_DIR" dev:module:security "$@"

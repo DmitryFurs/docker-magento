@@ -1,0 +1,858 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+PROGRAM=${0##*/}
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+REPOSITORY_ROOT=$(cd "$SCRIPT_DIR/.." && pwd -P)
+DEFAULT_BACKUP_DIR="$REPOSITORY_ROOT/var/docker-db-space-backups"
+DOCKER_DF=
+RECLAIM_ACTIVE=0
+RECLAIM_DESTRUCTIVE_STARTED=0
+RECLAIM_RUNNING_SERVICES=
+RECLAIM_DB_SERVICE=
+RECLAIM_PROJECT=
+RECLAIM_WORKING_DIR=
+RECLAIM_CONFIG_FILES=
+RECLAIM_CONTAINER_NAME=
+RECLAIM_CLIENT=
+RECLAIM_BACKUP=
+
+usage() {
+    printf '%s\n' "Usage:"
+    printf '  %s scan\n' "$PROGRAM"
+    printf '  %s inspect <compose-project|dbdata-volume>\n' "$PROGRAM"
+    printf '  %s reclaim <compose-project|dbdata-volume> [--backup-dir <directory>] [--delete-backup] [--yes]\n' "$PROGRAM"
+    printf '\n%s\n' "Commands:"
+    printf '  %-10s %s\n' "scan" "Measure dbdata volumes and flag stopped, orphaned, unhealthy, or wasteful projects."
+    printf '  %-10s %s\n' "inspect" "Show one volume's file size, live database size, and possible reclaim."
+    printf '  %-10s %s\n' "reclaim" "Dump all databases, rebuild one dbdata volume, restore all data, and verify inventory."
+    printf '\n%s\n' "Examples:"
+    printf '  %s scan\n' "$PROGRAM"
+    printf '  %s inspect my-project\n' "$PROGRAM"
+    printf '  %s reclaim my-project\n' "$PROGRAM"
+}
+
+die() {
+    printf 'Error: %s\n' "$*" >&2
+    exit 1
+}
+
+require_command() {
+    command -v "$1" >/dev/null 2>&1 || die "Required command not found: $1"
+}
+
+require_docker() {
+    require_command docker
+    docker info >/dev/null 2>&1 || die "Docker is not available"
+}
+
+human_bytes() {
+    awk -v bytes="${1:-0}" 'BEGIN {
+        split("B KiB MiB GiB TiB", units, " ")
+        unit = 1
+        while (bytes >= 1024 && unit < 5) {
+            bytes /= 1024
+            unit++
+        }
+        if (unit == 1) {
+            printf "%.0f%s", bytes, units[unit]
+        } else {
+            printf "%.1f%s", bytes, units[unit]
+        }
+    }'
+}
+
+human_or_unknown() {
+    if [[ "$1" =~ ^[0-9]+$ ]]; then
+        human_bytes "$1"
+    else
+        printf '%s' "unknown"
+    fi
+}
+
+refresh_docker_df() {
+    DOCKER_DF=$(docker system df -v)
+}
+
+volume_metrics() {
+    local volume=$1
+
+    printf '%s\n' "$DOCKER_DF" | awk -v volume="$volume" '
+        $0 == "Local Volumes space usage:" {
+            in_volumes = 1
+            next
+        }
+        in_volumes && $0 == "Build cache usage:" {
+            exit
+        }
+        in_volumes && $1 == volume {
+            printf "%s\t%s\n", $2, $3
+            exit
+        }
+    '
+}
+
+volume_project() {
+    docker volume inspect --format '{{ index .Labels "com.docker.compose.project" }}' "$1" 2>/dev/null || true
+}
+
+volume_compose_name() {
+    docker volume inspect --format '{{ index .Labels "com.docker.compose.volume" }}' "$1" 2>/dev/null || true
+}
+
+container_service() {
+    docker inspect --format '{{ index .Config.Labels "com.docker.compose.service" }}' "$1" 2>/dev/null || true
+}
+
+container_project_working_dir() {
+    docker inspect --format '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' "$1" 2>/dev/null || true
+}
+
+container_project_config_files() {
+    docker inspect --format '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$1" 2>/dev/null || true
+}
+
+container_name() {
+    docker inspect --format '{{.Name}}' "$1" | sed 's#^/##'
+}
+
+containers_for_volume() {
+    docker ps -aq --filter "volume=$1"
+}
+
+line_count() {
+    awk 'NF { count++ } END { print count + 0 }'
+}
+
+single_container_for_volume() {
+    local volume=$1
+    local containers
+    local count
+
+    containers=$(containers_for_volume "$volume")
+    count=$(printf '%s\n' "$containers" | line_count)
+    [[ "$count" -eq 1 ]] || die "Expected one container for $volume, found $count"
+    printf '%s\n' "$containers"
+}
+
+container_state() {
+    docker inspect --format '{{.State.Status}}' "$1"
+}
+
+container_health() {
+    docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1"
+}
+
+resolve_volume() {
+    local target=$1
+    local matches
+    local count
+    local compose_name
+
+    if docker volume inspect "$target" >/dev/null 2>&1; then
+        compose_name=$(volume_compose_name "$target")
+        [[ "$compose_name" == "dbdata" || "$target" == *_dbdata ]] || die "$target is not a dbdata volume"
+        printf '%s\n' "$target"
+        return
+    fi
+
+    matches=$(docker volume ls -q \
+        --filter "label=com.docker.compose.project=$target" \
+        --filter "label=com.docker.compose.volume=dbdata")
+    count=$(printf '%s\n' "$matches" | line_count)
+    if [[ "$count" -eq 0 ]] && docker volume inspect "${target}_dbdata" >/dev/null 2>&1; then
+        printf '%s\n' "${target}_dbdata"
+        return
+    fi
+    [[ "$count" -eq 1 ]] || die "Expected one dbdata volume for $target, found $count"
+    printf '%s\n' "$matches"
+}
+
+container_env() {
+    local container=$1
+    local key=$2
+
+    docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" | awk -F= -v key="$key" '
+        $1 == key {
+            sub(/^[^=]*=/, "")
+            print
+            exit
+        }
+    '
+}
+
+first_container_env() {
+    local container=$1
+    shift
+    local key
+    local value
+
+    for key in "$@"; do
+        value=$(container_env "$container" "$key")
+        if [[ -n "$value" ]]; then
+            printf '%s\n' "$value"
+            return
+        fi
+    done
+    return 0
+}
+
+database_client() {
+    local container=$1
+
+    docker exec "$container" sh -c 'if command -v mariadb >/dev/null 2>&1; then printf "mariadb\n"; elif command -v mysql >/dev/null 2>&1; then printf "mysql\n"; fi'
+}
+
+database_dump_client() {
+    local container=$1
+
+    docker exec "$container" sh -c 'if command -v mariadb-dump >/dev/null 2>&1; then printf "mariadb-dump\n"; elif command -v mysqldump >/dev/null 2>&1; then printf "mysqldump\n"; fi'
+}
+
+database_root_password() {
+    first_container_env "$1" MYSQL_ROOT_PASSWORD MARIADB_ROOT_PASSWORD
+}
+
+database_query() {
+    local container=$1
+    local client=$2
+    local password=$3
+    local query=$4
+
+    docker exec -e "MYSQL_PWD=$password" "$container" "$client" -N -B -uroot -e "$query"
+}
+
+database_real_bytes() {
+    local container=$1
+    local client=$2
+    local password=$3
+
+    database_query "$container" "$client" "$password" \
+        "SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')" \
+        2>/dev/null || printf '%s\n' "unknown"
+}
+
+visible_volume_bytes() {
+    local container=$1
+    local kilobytes
+
+    kilobytes=$(docker exec "$container" sh -c 'set -- $(du -sk /var/lib/mysql 2>/dev/null); printf "%s\n" "$1"' 2>/dev/null || true)
+    if [[ "$kilobytes" =~ ^[0-9]+$ ]]; then
+        printf '%s\n' "$((kilobytes * 1024))"
+    else
+        printf '%s\n' "unknown"
+    fi
+}
+
+docker_available_bytes() {
+    local container=$1
+    local kilobytes
+
+    kilobytes=$(docker exec "$container" sh -c 'set -- $(df -Pk /var/lib/mysql | tail -n 1); printf "%s\n" "$4"' 2>/dev/null || true)
+    if [[ "$kilobytes" =~ ^[0-9]+$ ]]; then
+        printf '%s\n' "$((kilobytes * 1024))"
+    else
+        printf '%s\n' "unknown"
+    fi
+}
+
+deleted_open_bytes() {
+    local container=$1
+
+    docker exec "$container" sh -c '
+        total=0
+        for descriptor in /proc/1/fd/*; do
+            target=$(readlink "$descriptor" 2>/dev/null || true)
+            case "$target" in
+                *"(deleted)")
+                    size=$(stat -Lc %s "$descriptor" 2>/dev/null || printf "0")
+                    case "$size" in
+                        ""|*[!0-9]*) size=0 ;;
+                    esac
+                    total=$((total + size))
+                    ;;
+            esac
+        done
+        printf "%s\n" "$total"
+    ' 2>/dev/null || printf '%s\n' "unknown"
+}
+
+container_measurements() {
+    local container=$1
+    local client
+    local password
+    local visible
+    local real
+    local deleted
+    local possible=unknown
+
+    client=$(database_client "$container" 2>/dev/null || true)
+    password=$(database_root_password "$container")
+    visible=$(visible_volume_bytes "$container")
+    if [[ -n "$client" ]]; then
+        real=$(database_real_bytes "$container" "$client" "$password")
+    else
+        real=unknown
+    fi
+    deleted=$(deleted_open_bytes "$container")
+    if [[ "$visible" =~ ^[0-9]+$ && "$real" =~ ^[0-9]+$ && "$deleted" =~ ^[0-9]+$ ]]; then
+        possible=$((visible + deleted - real))
+        [[ "$possible" -ge 0 ]] || possible=0
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$visible" "$real" "$deleted" "$possible"
+}
+
+scan_volumes() {
+    local volumes
+    local volume
+    local project
+    local metrics
+    local links
+    local docker_size
+    local containers
+    local count
+    local container
+    local name
+    local status
+    local health
+    local state
+    local measurements
+    local visible
+    local real
+    local deleted
+    local possible
+
+    require_docker
+    refresh_docker_df
+    volumes=$({
+        docker volume ls -q --filter "label=com.docker.compose.volume=dbdata"
+        docker volume ls -q | awk '/_dbdata$/'
+    } | sort -u)
+
+    printf '%-22s %-35s %-10s %-10s %-10s %-10s %-18s\n' \
+        "PROJECT" "VOLUME" "DOCKER" "REAL-DB" "DELETED" "POSSIBLE" "STATE"
+    while IFS= read -r volume; do
+        [[ -n "$volume" ]] || continue
+        project=$(volume_project "$volume")
+        [[ -n "$project" ]] || project=${volume%_dbdata}
+        metrics=$(volume_metrics "$volume")
+        links=${metrics%%$'\t'*}
+        docker_size=${metrics#*$'\t'}
+        [[ -n "$metrics" ]] || links=-
+        [[ -n "$metrics" ]] || docker_size=-
+        containers=$(containers_for_volume "$volume")
+        count=$(printf '%s\n' "$containers" | line_count)
+        real=unknown
+        deleted=unknown
+        possible=unknown
+
+        if [[ "$count" -eq 0 ]]; then
+            state="ORPHAN links=$links"
+        else
+            container=$(printf '%s\n' "$containers" | sed -n '1p')
+            name=$(container_name "$container")
+            status=$(container_state "$container")
+            health=$(container_health "$container")
+            if [[ "$count" -gt 1 ]]; then
+                state=MULTI_CONTAINER
+            elif [[ "$status" != "running" ]]; then
+                state=$(printf '%s' "$status" | awk '{ print toupper($0) }')
+            elif [[ "$health" == "unhealthy" ]]; then
+                state=UNHEALTHY
+            elif [[ "$health" == "starting" ]]; then
+                state=STARTING
+            else
+                state=OK
+            fi
+            if [[ "$status" == "running" ]]; then
+                measurements=$(container_measurements "$container")
+                IFS=$'\t' read -r visible real deleted possible <<< "$measurements"
+            fi
+            state="$state $name"
+        fi
+
+        printf '%-22s %-35s %-10s %-10s %-10s %-10s %-18s\n' \
+            "$project" "$volume" "$docker_size" "$(human_or_unknown "$real")" \
+            "$(human_or_unknown "$deleted")" "$(human_or_unknown "$possible")" "$state"
+    done < <(printf '%s\n' "$volumes" | sort)
+
+    printf '\n%s\n' "POSSIBLE is an upper-bound estimate: visible volume files plus deleted-open files minus live table/index allocation."
+    printf '%s\n' "Investigate large POSSIBLE values and ORPHAN, EXITED, RESTARTING, UNHEALTHY, or MULTI_CONTAINER states."
+}
+
+print_measurements() {
+    local volume=$1
+    local container=$2
+    local measurements
+    local visible
+    local real
+    local deleted
+    local possible
+
+    measurements=$(container_measurements "$container")
+    IFS=$'\t' read -r visible real deleted possible <<< "$measurements"
+
+    printf 'Docker volume: %s\n' "$volume"
+    printf 'Visible database files: %s\n' "$(human_or_unknown "$visible")"
+    printf 'Live databases and indexes: %s\n' "$(human_or_unknown "$real")"
+    printf 'Deleted files still held open: %s\n' "$(human_or_unknown "$deleted")"
+    printf 'Possible reclaim: %s\n' "$(human_or_unknown "$possible")"
+    printf '%s\t%s\t%s\t%s\n' "$visible" "$real" "$deleted" "$possible"
+}
+
+database_sizes_by_schema() {
+    local container=$1
+    local client=$2
+    local password=$3
+
+    database_query "$container" "$client" "$password" \
+        "SELECT TABLE_SCHEMA, COUNT(*), COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys') GROUP BY TABLE_SCHEMA ORDER BY TABLE_SCHEMA"
+}
+
+inspect_volume() {
+    local target=${1:-}
+    local volume
+    local project
+    local container
+    local state
+    local health
+    local client
+    local password
+    local measurement_output
+
+    [[ -n "$target" ]] || die "inspect requires a project or volume"
+    require_docker
+    volume=$(resolve_volume "$target")
+    project=$(volume_project "$volume")
+    container=$(single_container_for_volume "$volume")
+    state=$(container_state "$container")
+    health=$(container_health "$container")
+    printf 'Compose project: %s\n' "${project:-unknown}"
+    printf 'Container: %s\n' "$(container_name "$container")"
+    printf 'State: %s\n' "$state"
+    printf 'Health: %s\n' "$health"
+    [[ "$state" == "running" ]] || die "Database container must be running to measure live databases"
+    measurement_output=$(print_measurements "$volume" "$container")
+    printf '%s\n' "$measurement_output" | sed '$d'
+    client=$(database_client "$container")
+    password=$(database_root_password "$container")
+    printf '\n%-36s %-12s %-12s\n' "DATABASE" "TABLES" "DATA+INDEX"
+    while IFS=$'\t' read -r schema tables bytes; do
+        [[ -n "$schema" ]] || continue
+        printf '%-36s %-12s %-12s\n' "$schema" "$tables" "$(human_or_unknown "$bytes")"
+    done < <(database_sizes_by_schema "$container" "$client" "$password")
+    docker exec "$container" df -h /var/lib/mysql
+    docker exec "$container" sh -c 'ls -lh /var/lib/mysql/ibdata1 /var/lib/mysql/ibtmp1 /var/lib/mysql/undo* 2>/dev/null || true'
+}
+
+run_compose() {
+    local working_dir=$1
+    local project=$2
+    local config_files=$3
+    shift 3
+    local compose_command
+    local arguments
+    local previous_ifs
+    local config_file
+
+    if [[ -x "$working_dir/bin/docker-compose" ]]; then
+        (cd "$working_dir" && bin/docker-compose "$@")
+        return
+    fi
+
+    if docker compose version >/dev/null 2>&1; then
+        compose_command=(docker compose)
+    else
+        require_command docker-compose
+        compose_command=(docker-compose)
+    fi
+    [[ -n "$config_files" ]] || die "Compose config metadata is unavailable and no bin/docker-compose wrapper exists"
+    arguments=("${compose_command[@]}" -p "$project" --project-directory "$working_dir")
+    previous_ifs=$IFS
+    IFS=','
+    for config_file in $config_files; do
+        config_file=${config_file# }
+        [[ -f "$config_file" ]] || die "Compose file not found: $config_file"
+        arguments+=(-f "$config_file")
+    done
+    IFS=$previous_ifs
+    arguments+=("$@")
+    "${arguments[@]}"
+}
+
+running_project_services() {
+    docker ps --filter "label=com.docker.compose.project=$1" \
+        --format '{{.Label "com.docker.compose.service"}}' | awk 'NF' | sort -u
+}
+
+stop_application_services() {
+    local service
+
+    while IFS= read -r service; do
+        [[ -n "$service" ]] || continue
+        [[ "$service" == "$RECLAIM_DB_SERVICE" ]] && continue
+        run_compose "$RECLAIM_WORKING_DIR" "$RECLAIM_PROJECT" "$RECLAIM_CONFIG_FILES" stop "$service"
+    done <<< "$RECLAIM_RUNNING_SERVICES"
+}
+
+start_recorded_services() {
+    local include_database=$1
+    local service
+
+    while IFS= read -r service; do
+        [[ -n "$service" ]] || continue
+        if [[ "$include_database" -eq 0 && "$service" == "$RECLAIM_DB_SERVICE" ]]; then
+            continue
+        fi
+        run_compose "$RECLAIM_WORKING_DIR" "$RECLAIM_PROJECT" "$RECLAIM_CONFIG_FILES" up -d "$service" >/dev/null 2>&1 || true
+    done <<< "$RECLAIM_RUNNING_SERVICES"
+}
+
+print_recovery_steps() {
+    local launcher="docker compose -p $RECLAIM_PROJECT"
+
+    if [[ -x "$RECLAIM_WORKING_DIR/bin/docker-compose" ]]; then
+        launcher=bin/docker-compose
+    fi
+    printf '\n%s\n' "Reclaim did not finish. Application services remain stopped."
+    printf 'The backup of all databases is kept in: %s\n' "$RECLAIM_BACKUP"
+    printf '\n%s\n' "To restore it manually:"
+    printf '  cd %q\n' "$RECLAIM_WORKING_DIR"
+    printf '  %s up -d %s\n' "$launcher" "$RECLAIM_DB_SERVICE"
+    printf "  gzip -cd %q | docker exec -i %s sh -c 'MYSQL_PWD=\"\${MYSQL_ROOT_PASSWORD:-\$MARIADB_ROOT_PASSWORD}\" exec %s -uroot'\n" \
+        "$RECLAIM_BACKUP" "$RECLAIM_CONTAINER_NAME" "$RECLAIM_CLIENT"
+    printf '  %s up -d\n' "$launcher"
+}
+
+reclaim_exit() {
+    local status=$?
+
+    trap - EXIT
+    if [[ "$RECLAIM_ACTIVE" -eq 1 ]]; then
+        if [[ "$RECLAIM_DESTRUCTIVE_STARTED" -eq 0 ]]; then
+            start_recorded_services 1
+        else
+            print_recovery_steps >&2
+        fi
+    fi
+    exit "$status"
+}
+
+confirm_reclaim() {
+    local volume=$1
+    local assume_yes=$2
+    local answer
+
+    if [[ "$assume_yes" -eq 1 ]]; then
+        return
+    fi
+    [[ -t 0 ]] || die "Interactive confirmation is unavailable; add --yes after reviewing the measurements"
+    read -r -p "Reclaim $volume while preserving all databases? [r]eclaim/[s]kip: " answer
+    case "$answer" in
+        r|R|reclaim|RECLAIM) return ;;
+        s|S|skip|SKIP) printf '%s\n' "Skipped $volume"; exit 0 ;;
+        *) die "Expected reclaim or skip" ;;
+    esac
+}
+
+database_inventory() {
+    local container=$1
+    local client=$2
+    local password=$3
+    local query
+
+    query="SELECT CONCAT('SCHEMA', CHAR(9), s.SCHEMA_NAME, CHAR(9), COUNT(t.TABLE_NAME)) FROM information_schema.SCHEMATA s LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = s.SCHEMA_NAME WHERE s.SCHEMA_NAME NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys') GROUP BY s.SCHEMA_NAME;
+SELECT CONCAT('ROUTINE', CHAR(9), ROUTINE_SCHEMA, CHAR(9), COUNT(*)) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys') GROUP BY ROUTINE_SCHEMA;
+SELECT CONCAT('TRIGGER', CHAR(9), TRIGGER_SCHEMA, CHAR(9), COUNT(*)) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys') GROUP BY TRIGGER_SCHEMA;
+SELECT CONCAT('EVENT', CHAR(9), EVENT_SCHEMA, CHAR(9), COUNT(*)) FROM information_schema.EVENTS WHERE EVENT_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys') GROUP BY EVENT_SCHEMA;
+SELECT CONCAT('ACCOUNT', CHAR(9), User, '@', Host) FROM mysql.user;"
+    database_query "$container" "$client" "$password" "$query" | LC_ALL=C sort
+}
+
+snapshot_checksum() {
+    local snapshot=$1
+
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$snapshot"
+    else
+        shasum -a 256 "$snapshot"
+    fi
+}
+
+wait_for_container() {
+    local container=$1
+    local attempt
+    local state
+    local health
+
+    for ((attempt = 1; attempt <= 120; attempt++)); do
+        state=$(container_state "$container" 2>/dev/null || true)
+        health=$(container_health "$container" 2>/dev/null || true)
+        if [[ "$state" == "running" && ( "$health" == "healthy" || "$health" == "none" ) ]]; then
+            return
+        fi
+        sleep 1
+    done
+    die "Container did not become ready: $(container_name "$container")"
+}
+
+database_accepts_tcp() {
+    docker exec "$1" sh -c '"$(command -v mariadb-admin || command -v mysqladmin)" -h127.0.0.1 --protocol=tcp ping' >/dev/null 2>&1
+}
+
+database_version() {
+    database_query "$1" "$2" "$3" 'SELECT VERSION()'
+}
+
+upgrade_system_tables() {
+    local container=$1
+    local password=$2
+
+    docker exec -e "MYSQL_PWD=$password" "$container" sh -c '
+        upgrade=$(command -v mariadb-upgrade || command -v mysql_upgrade) || exit 3
+        exec "$upgrade" -uroot --force --silent
+    '
+}
+
+wait_for_database() {
+    local container=$1
+    local password=$2
+    local client
+    local attempt
+
+    wait_for_container "$container"
+    client=$(database_client "$container")
+    [[ -n "$client" ]] || die "No MariaDB or MySQL client found in $(container_name "$container")"
+    for ((attempt = 1; attempt <= 120; attempt++)); do
+        if database_accepts_tcp "$container" && database_query "$container" "$client" "$password" 'SELECT 1' >/dev/null 2>&1; then
+            printf '%s\n' "$client"
+            return
+        fi
+        sleep 1
+    done
+    die "Database did not become ready"
+}
+
+drop_initialized_user_databases() {
+    local container=$1
+    local client=$2
+    local password=$3
+    local schemas
+    local schema
+
+    schemas=$(database_query "$container" "$client" "$password" \
+        "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')")
+    while IFS= read -r schema; do
+        [[ -n "$schema" ]] || continue
+        [[ "$schema" =~ ^[A-Za-z0-9_]+$ ]] || die "Unsupported initialized database name: $schema"
+        database_query "$container" "$client" "$password" "DROP DATABASE IF EXISTS \`$schema\`"
+    done <<< "$schemas"
+}
+
+validate_database_mount() {
+    local container=$1
+    local volume=$2
+    local mounted_volume
+
+    mounted_volume=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/mysql"}}{{.Name}}{{end}}{{end}}' "$container")
+    [[ "$mounted_volume" == "$volume" ]] || die "$volume is not the container's /var/lib/mysql mount"
+}
+
+reclaim_volume() {
+    local target=${1:-}
+    local backup_dir=$DEFAULT_BACKUP_DIR
+    local delete_backup=0
+    local assume_yes=0
+    local volume
+    local project
+    local compose_name
+    local container
+    local state
+    local service
+    local working_dir
+    local config_files
+    local client
+    local dump_client
+    local root_password
+    local measurements
+    local visible
+    local real
+    local deleted
+    local possible
+    local before_inventory
+    local after_inventory
+    local safe_project
+    local backup
+    local new_container
+    local free_before
+    local free_after
+    local actual_reclaimed=unknown
+    local version_before
+    local version_after
+
+    [[ -n "$target" ]] || die "reclaim requires a project or volume"
+    shift
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --backup-dir)
+                [[ $# -ge 2 ]] || die "--backup-dir requires a directory"
+                backup_dir=$2
+                shift 2
+                ;;
+            --delete-backup)
+                delete_backup=1
+                shift
+                ;;
+            --yes)
+                assume_yes=1
+                shift
+                ;;
+            *)
+                die "Unknown option: $1"
+                ;;
+        esac
+    done
+
+    require_docker
+    require_command gzip
+    volume=$(resolve_volume "$target")
+    project=$(volume_project "$volume")
+    compose_name=$(volume_compose_name "$volume")
+    [[ -n "$project" ]] || die "$volume has no Compose project label"
+    [[ "$compose_name" == "dbdata" ]] || die "$volume is not labeled as Compose dbdata"
+    container=$(single_container_for_volume "$volume")
+    validate_database_mount "$container" "$volume"
+    state=$(container_state "$container")
+    [[ "$state" == "running" ]] || die "Database container must be running to measure and back up all databases"
+    service=$(container_service "$container")
+    working_dir=$(container_project_working_dir "$container")
+    config_files=$(container_project_config_files "$container")
+    [[ -n "$service" ]] || die "Database container has no Compose service label"
+    [[ -d "$working_dir" ]] || die "Compose working directory not found: $working_dir"
+    if [[ ! -x "$working_dir/bin/docker-compose" && -z "$config_files" ]]; then
+        die "No bin/docker-compose wrapper or native Compose metadata is available"
+    fi
+
+    client=$(database_client "$container")
+    dump_client=$(database_dump_client "$container")
+    root_password=$(database_root_password "$container")
+    [[ -n "$client" ]] || die "No MariaDB or MySQL client found"
+    [[ -n "$dump_client" ]] || die "No mariadb-dump or mysqldump client found"
+    database_query "$container" "$client" "$root_password" 'SELECT 1' >/dev/null 2>&1 || die "Root database access failed"
+
+    measurements=$(print_measurements "$volume" "$container")
+    printf '%s\n' "$measurements" | sed '$d'
+    IFS=$'\t' read -r visible real deleted possible <<< "$(printf '%s\n' "$measurements" | tail -n 1)"
+    [[ "$real" =~ ^[0-9]+$ ]] || die "Could not calculate live database size"
+    [[ "$possible" =~ ^[0-9]+$ ]] || die "Could not estimate reclaimable space"
+    free_before=$(docker_available_bytes "$container")
+    confirm_reclaim "$volume" "$assume_yes"
+
+    mkdir -p "$backup_dir"
+    [[ -d "$backup_dir" && -w "$backup_dir" ]] || die "Backup directory is not writable: $backup_dir"
+    safe_project=$(printf '%s' "$project" | tr -c 'A-Za-z0-9_.-' '_')
+    backup="$backup_dir/${safe_project}-all-databases-$(date '+%Y%m%d-%H%M%S').sql.gz"
+    df -h "$backup_dir"
+
+    RECLAIM_ACTIVE=1
+    RECLAIM_DB_SERVICE=$service
+    RECLAIM_PROJECT=$project
+    RECLAIM_WORKING_DIR=$working_dir
+    RECLAIM_CONFIG_FILES=$config_files
+    RECLAIM_CONTAINER_NAME=$(container_name "$container")
+    RECLAIM_CLIENT=$client
+    RECLAIM_BACKUP=$backup
+    RECLAIM_RUNNING_SERVICES=$(running_project_services "$project")
+    trap reclaim_exit EXIT
+
+    stop_application_services
+    version_before=$(database_version "$container" "$client" "$root_password")
+    before_inventory=$(database_inventory "$container" "$client" "$root_password")
+    if ! docker exec -e "MYSQL_PWD=$root_password" "$container" "$dump_client" -uroot \
+        --all-databases --single-transaction --quick --routines --events --triggers \
+        --hex-blob --flush-privileges --default-character-set=utf8mb4 | gzip -c > "$backup"; then
+        rm -f "$backup"
+        die "All-databases backup failed; the database was not changed"
+    fi
+    gzip -t "$backup" || die "Backup gzip integrity check failed"
+    [[ -s "$backup" ]] || die "Backup is empty"
+    snapshot_checksum "$backup"
+
+    run_compose "$working_dir" "$project" "$config_files" stop "$service"
+    RECLAIM_DESTRUCTIVE_STARTED=1
+    run_compose "$working_dir" "$project" "$config_files" rm -f "$service"
+    docker volume rm "$volume" >/dev/null
+    run_compose "$working_dir" "$project" "$config_files" up -d "$service"
+    new_container=$(docker ps -aq \
+        --filter "label=com.docker.compose.project=$project" \
+        --filter "label=com.docker.compose.service=$service")
+    [[ "$(printf '%s\n' "$new_container" | line_count)" -eq 1 ]] || die "Could not identify the recreated database container"
+    client=$(wait_for_database "$new_container" "$root_password")
+    drop_initialized_user_databases "$new_container" "$client" "$root_password"
+    if ! gzip -cd "$backup" | docker exec -i -e "MYSQL_PWD=$root_password" "$new_container" "$client" -uroot; then
+        die "All-databases restoration failed"
+    fi
+
+    after_inventory=$(database_inventory "$new_container" "$client" "$root_password")
+    if [[ "$before_inventory" != "$after_inventory" ]]; then
+        diff -u <(printf '%s\n' "$before_inventory") <(printf '%s\n' "$after_inventory") || true
+        die "Database inventory differs after restoration"
+    fi
+
+    version_after=$(database_version "$new_container" "$client" "$root_password")
+    if [[ "$version_before" != "$version_after" ]]; then
+        printf 'Database version changed from %s to %s; upgrading the system tables.\n' "$version_before" "$version_after"
+        upgrade_system_tables "$new_container" "$root_password" \
+            || printf '%s\n' "Warning: the system tables were not upgraded; run mariadb-upgrade in the database container." >&2
+    fi
+
+    start_recorded_services 0
+    RECLAIM_ACTIVE=0
+    trap - EXIT
+    free_after=$(docker_available_bytes "$new_container")
+    if [[ "$free_before" =~ ^[0-9]+$ && "$free_after" =~ ^[0-9]+$ ]]; then
+        actual_reclaimed=$((free_after - free_before))
+        [[ "$actual_reclaimed" -ge 0 ]] || actual_reclaimed=0
+    fi
+    printf 'Database files after restore: %s\n' "$(human_or_unknown "$(visible_volume_bytes "$new_container")")"
+    printf 'Actual Docker filesystem reclaimed: %s\n' "$(human_or_unknown "$actual_reclaimed")"
+    docker exec "$new_container" df -h /var/lib/mysql
+    if [[ "$delete_backup" -eq 1 ]]; then
+        rm -f "$backup"
+        printf '%s\n' "Verified backup deleted after successful restoration."
+    else
+        printf 'Verified backup retained: %s\n' "$backup"
+    fi
+    printf '%s\n' "All database schemas, tables, routines, triggers, events, and accounts matched after restoration."
+}
+
+main() {
+    local command=${1:-scan}
+
+    if [[ $# -gt 0 ]]; then
+        shift
+    fi
+    case "$command" in
+        scan)
+            [[ $# -eq 0 ]] || die "scan does not accept arguments"
+            scan_volumes
+            ;;
+        inspect)
+            [[ $# -eq 1 ]] || die "inspect requires one project or volume"
+            inspect_volume "$@"
+            ;;
+        reclaim)
+            reclaim_volume "$@"
+            ;;
+        help|--help|-h)
+            usage
+            ;;
+        *)
+            usage >&2
+            die "Unknown command: $command"
+            ;;
+    esac
+}
+
+main "$@"

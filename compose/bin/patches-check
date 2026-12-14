@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/patches.sh
+source "${SCRIPT_DIR}/../lib/patches.sh"
+
+usage() {
+    cat <<'USAGE'
+Usage: bin/patches-check [--all]
+
+Find the Composer patches listed in composer.json or in its patches file, test them
+against the clean code of the locked package versions and report what needs attention.
+Changes nothing in the project.
+
+  --all       Also list the patches that apply exactly.
+  -h, --help  Show this help.
+
+Needs a person (exit 1):
+  broken        does not apply
+  partial       some files are already changed upstream, others are not
+  missing       registered, but the patch file does not exist
+  wrong-module  registered for one package, but made for another
+  config        composer-exit-on-patch-failure is not true
+  docker        the patches or their list are not linked to the container
+Obsolete, dropped by bin/patches-prune (exit 1):
+  merged        already part of the package
+  no-effect     changes only whitespace, comments or unused imports
+  orphan        the package is not in composer.lock
+Warnings (exit 0):
+  misplaced     not in <root>/<vendor>/<module>/, see bin/patches-organize
+  bad-folder    in an artifact folder, lib/web, lib/internal, pub, var or generated
+  shifted       applies, but with a line offset or fuzz, see bin/patches-refresh
+  unregistered  patch file in the root folder that is not registered
+  container     the container has other copies of the patch files than the host
+  remote        patch URL, not tested
+USAGE
+}
+
+SHOW_ALL=false
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --all)
+            SHOW_ALL=true
+            ;;
+        *)
+            usage >&2
+            fail "Unknown argument: $1"
+            ;;
+    esac
+    shift
+done
+
+load_patches
+REPORT="${TEMP_DIRECTORY}/report.json"
+TESTED="${TEMP_DIRECTORY}/tested.json"
+UNREGISTERED="${TEMP_DIRECTORY}/unregistered"
+
+printf 'Patches: %s in %s, root folder %s/\n' "$(jq 'length' "$ENTRIES")" "$PATCHES_SOURCE" "$PATCHES_ROOT"
+run_patches_engine "$TESTED"
+list_root_patches > "$UNREGISTERED"
+DOCKER_PROBLEMS="${TEMP_DIRECTORY}/docker-problems"
+find_docker_problems > "$DOCKER_PROBLEMS"
+
+# shellcheck disable=SC2016
+patches_jq '
+    def problem($status; $path; $details): {package: "", status: $status, clean: $path, details: $details};
+    . as $tested
+    | ($entries[0] | map(.clean)) as $registered
+    | [if $composer[0].extra[$setting] == true then empty else
+        problem("config"; "composer.json"; [
+            "extra." + $setting + " is not true: Composer skips a patch that fails and carries on",
+            "run bin/composer config --json extra." + $setting + " true"
+        ]) end]
+    + [$docker[] | problem("docker"; .path; .details)]
+    + $tested
+    + ([$tested[] | select(.status == "missing") | .clean] as $missing
+        | [$entries[0][] | select(.clean | IN($missing[]) | not)
+            | location_problem($root) as $problem | select($problem != null)
+            | select($root | reserved_folder($composer[0]) == null)
+            | problem("misplaced"; .clean; [$problem]) + {movable: (.kind != "vendor")}])
+    + [$entries[0] | map(select(.kind == "local")
+            | . + {reserved: (.clean | reserved_folder($composer[0]))} | select(.reserved != null))
+        | group_by(.reserved.folder)[]
+        | problem("bad-folder"; .[0].reserved.folder + "/"; [
+            "\(length) patch(es) in \(.[0].reserved.reason)"
+        ])]
+    + [$files | split("\n")[] | select(. != "") | select(IN($registered[]) | not)
+        | problem("unregistered"; .; ["not listed in " + $source])]
+' --slurpfile entries "$ENTRIES" --slurpfile composer "$COMPOSER_JSON" --rawfile files "$UNREGISTERED" \
+    --slurpfile docker "$DOCKER_PROBLEMS" \
+    --arg setting "$EXIT_ON_FAILURE_SETTING" --arg root "$PATCHES_ROOT" --arg source "$PATCHES_SOURCE" \
+    "$TESTED" > "$REPORT"
+
+jq -r --argjson showAll "$SHOW_ALL" '
+    ["config", "docker", "wrong-module", "broken", "partial", "missing", "merged", "no-effect", "orphan", "bad-folder", "misplaced",
+        "shifted", "unregistered", "container", "remote", "ok"] as $order
+    | sort_by(.status as $status | $order | index($status))[]
+    | select($showAll or .status != "ok")
+    | (.status + "             ")[0:13] + (if .status == "container" then .path else .clean end),
+        (.details[] | "             " + .)
+' "$REPORT"
+jq -r '"Tested: \(map(select(.package != "")) | length)"
+    + (group_by(.status) | map(", \(.[0].status): \(length)") | join(""))' "$REPORT"
+
+has_status() {
+    jq -e --arg statuses "$1" 'any(.[]; .status | IN($statuses | split(" ")[]))' "$REPORT" >/dev/null
+}
+
+if has_status "merged no-effect orphan"; then
+    printf 'Run bin/patches-prune to drop the merged, no-effect and orphan patches.\n'
+fi
+if jq -e 'any(.[]; .movable == true)' "$REPORT" >/dev/null; then
+    printf 'Run bin/patches-organize to move the misplaced patches.\n'
+fi
+if jq -e --arg root "$PATCHES_ROOT" 'any(.[]; .status == "bad-folder" and (.clean as $folder | $root + "/" | startswith($folder)))' \
+    "$REPORT" >/dev/null; then
+    printf 'Run bin/patches-organize %s to move the patches to a better root folder.\n' "$DEFAULT_PATCHES_ROOT"
+fi
+if has_status "shifted"; then
+    printf 'Run bin/patches-refresh to update the line numbers of the shifted patches.\n'
+fi
+if has_status "docker"; then
+    printf 'After changing the volumes, run bin/restart.\n'
+elif has_status "container"; then
+    printf 'Composer runs in the container, which has other copies of these files: run bin/restart.\n'
+fi
+if has_status "config docker wrong-module broken partial missing merged no-effect orphan"; then
+    exit 1
+fi

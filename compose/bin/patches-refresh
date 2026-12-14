@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/patches.sh
+source "${SCRIPT_DIR}/../lib/patches.sh"
+
+usage() {
+    cat <<'USAGE'
+Usage: bin/patches-refresh [--check] [PATCH_FILE ...]
+
+Update the line numbers and context of shifted Composer patches, so they apply
+exactly to the locked package versions. A patch is written only if the new one
+applies without offset or fuzz and gives the same code as the old one.
+
+  --check     Only report the shifted patches and exit 1 if there are any.
+  PATCH_FILE  Patch path as registered in Composer. Default: every shifted patch.
+  -h, --help  Show this help.
+USAGE
+}
+
+CHECK_ONLY=0
+declare -a SELECTED=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --check)
+            CHECK_ONLY=1
+            ;;
+        -*)
+            usage >&2
+            fail "Unknown option: $1"
+            ;;
+        *)
+            SELECTED[${#SELECTED[@]}]="${1#src/}"
+            ;;
+    esac
+    shift
+done
+
+load_patches
+for path in ${SELECTED[@]+"${SELECTED[@]}"}; do
+    jq -e --arg path "$path" 'any(.[]; .clean == $path)' "$ENTRIES" >/dev/null \
+        || fail "Patch is not registered: $path"
+done
+
+REPORT="${TEMP_DIRECTORY}/report.json"
+NEXT_PATCH="${TEMP_DIRECTORY}/next.patch"
+run_patches_engine "$REPORT" --refresh=1
+
+shifted=0
+failed=0
+while IFS=$'\t' read -r path content; do
+    if [[ ${#SELECTED[@]} -gt 0 ]] && ! grep -Fqx "$path" <<< "$(printf '%s\n' "${SELECTED[@]}")"; then
+        continue
+    fi
+    shifted=$((shifted + 1))
+    if [[ "$content" == "-" ]]; then
+        printf 'manual     %s (could not be refreshed safely)\n' "$path" >&2
+        failed=$((failed + 1))
+    elif [[ $CHECK_ONLY -eq 1 ]]; then
+        printf 'refresh    %s\n' "$path"
+    else
+        printf '%s' "$content" | base64 -d > "$NEXT_PATCH"
+        cat "$NEXT_PATCH" > "${MAGENTO_ROOT}/${path}"
+        printf 'refreshed  %s\n' "$path"
+    fi
+done < <(jq -r '.[] | select(has("refreshed"))
+    | [.clean, if .kind == "local" then .refreshed // "-" else "-" end] | @tsv' "$REPORT")
+
+if [[ $shifted -eq 0 ]]; then
+    printf 'No shifted patches.\n'
+    exit 0
+fi
+[[ $CHECK_ONLY -eq 0 && $failed -eq 0 ]] || exit 1

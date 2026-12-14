@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/patches.sh
+source "${SCRIPT_DIR}/../lib/patches.sh"
+
+usage() {
+    echo "Usage: $(basename "$0") <vendor> [magento-root]"
+    echo ""
+    echo "Convert installed vendor packages to local zip artifacts. Composer patches are"
+    echo "reverted in the artifacts; the installed packages are not changed."
+    echo ""
+    echo "  vendor        Composer vendor name (e.g. amasty)"
+    echo "  magento-root  Path to Magento root (default: detected from composer.json)"
+    exit 1
+}
+
+[[ $# -lt 1 || "$1" == -* ]] && usage
+
+VENDOR="$1"
+require_command jq
+require_command zip
+require_command git
+find_magento_root "${2:-}"
+if has_patches; then
+    load_patches "${2:-}"
+else
+    TEMP_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/vendor-to-artifact.XXXXXX")"
+    trap 'rm -rf "$TEMP_DIRECTORY"' EXIT
+    ENTRIES="${TEMP_DIRECTORY}/entries.json"
+    printf '[]\n' > "$ENTRIES"
+fi
+
+VENDOR_DIR="${MAGENTO_ROOT}/vendor/${VENDOR}"
+ARTIFACT_DIR="${MAGENTO_ROOT}/lib/artifacts/${VENDOR}"
+[[ -d "$VENDOR_DIR" ]] || fail "vendor directory not found: ${VENDOR_DIR}"
+
+revert_patch() {
+    local directory="$1"
+    local patch_file="$2"
+    local level
+
+    for level in 1 0 2 4; do
+        if (cd "$directory" && GIT_CEILING_DIRECTORIES="$TEMP_DIRECTORY" git apply -R -p"$level" "$patch_file" 2>/dev/null); then
+            return 0
+        fi
+    done
+    return 1
+}
+
+mkdir -p "$ARTIFACT_DIR"
+
+count=0
+echo "Creating artifacts in ${ARTIFACT_DIR}..."
+for pkg_dir in "${VENDOR_DIR}"/*/; do
+    [[ -d "$pkg_dir" ]] || continue
+
+    pkg_composer="${pkg_dir}composer.json"
+    if [[ ! -f "$pkg_composer" ]]; then
+        echo "  Skipping $(basename "$pkg_dir") — no composer.json" >&2
+        continue
+    fi
+
+    name=$(jq -r '.name // empty' "$pkg_composer")
+    version=$(jq -r '.version // empty' "$pkg_composer")
+
+    if [[ -z "$name" || -z "$version" ]]; then
+        echo "  Skipping $(basename "$pkg_dir") — missing name or version in composer.json" >&2
+        continue
+    fi
+
+    clean_dir="${TEMP_DIRECTORY}/package"
+    rm -rf "$clean_dir"
+    cp -Rp "${pkg_dir%/}" "$clean_dir"
+    while IFS= read -r path; do
+        patch_file="$(host_path "$path")"
+        [[ -f "$patch_file" ]] || fail "Patch file not found: ${path}"
+        revert_patch "$clean_dir" "$patch_file" || fail "Cannot revert ${path} in ${name}. Check it with bin/patches-check"
+        echo "  Reverted in the artifact: ${path}"
+    done < <(jq -r --arg package "$name" '[.[] | select(.package == $package) | .clean] | reverse[]' "$ENTRIES")
+
+    zip_name="${name//\//-}-${version}.zip"
+    zip_path="${ARTIFACT_DIR}/${zip_name}"
+    rm -f "$zip_path"
+    (cd "$clean_dir" && zip -r -q "$zip_path" . -x "./PATCHES.txt" "PATCHES.txt")
+
+    echo "  ${zip_name}"
+    count=$((count + 1))
+done
+
+echo ""
+echo "Done. Created ${count} artifact(s) in ${ARTIFACT_DIR}"

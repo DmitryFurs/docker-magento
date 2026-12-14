@@ -1,0 +1,383 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/patches.sh
+source "${SCRIPT_DIR}/../lib/patches.sh"
+
+usage() {
+    local command_name
+    command_name="$(basename "$0")"
+    printf 'Usage: bin/%s PATCH_FILE [OUTPUT_DIR]\n' "$command_name"
+    printf '\n'
+    printf 'Split a Magento patch into Composer package patches and register them in Composer.\n'
+    printf 'Parts that add files get package-relative paths (see bin/patches-fix-paths), so\n'
+    printf 'cweagans/composer-patches does not leave stray copies of those files.\n'
+    printf '\n'
+    printf '  PATCH_FILE  Absolute path or path relative to the current directory.\n'
+    printf '  OUTPUT_DIR  Absolute path inside the Magento root or path relative to it.\n'
+    printf '              Default: the root folder of the registered patches.\n'
+}
+
+normalize_path() {
+    local input_path="$1"
+    local part
+    local last_index
+    local normalized_path=""
+    local -a input_parts
+    local -a normalized_parts
+
+    IFS='/' read -r -a input_parts <<< "${input_path#/}"
+    for part in "${input_parts[@]}"; do
+        case "$part" in
+            ''|.)
+                ;;
+            ..)
+                if [[ ${#normalized_parts[@]} -eq 0 ]]; then
+                    return 1
+                fi
+                last_index=$((${#normalized_parts[@]} - 1))
+                unset "normalized_parts[$last_index]"
+                ;;
+            *)
+                normalized_parts[${#normalized_parts[@]}]="$part"
+                ;;
+        esac
+    done
+
+    for part in "${normalized_parts[@]}"; do
+        normalized_path="${normalized_path}/${part}"
+    done
+
+    printf '%s\n' "${normalized_path:-/}"
+}
+
+map_magento_base_path() {
+    local candidate_path="$1"
+    local source_path
+    local destination_path
+    local best_source=""
+    local best_destination=""
+    local remainder
+
+    while IFS=$'\t' read -r source_path destination_path; do
+        if [[ "$candidate_path" == "$destination_path" || "$candidate_path" == "$destination_path/"* ]]; then
+            if [[ ${#destination_path} -gt ${#best_destination} ]]; then
+                best_source="$source_path"
+                best_destination="$destination_path"
+            fi
+        fi
+    done < "$MAGENTO_BASE_MAP"
+
+    if [[ -z "$best_destination" ]]; then
+        return 1
+    fi
+
+    remainder="${candidate_path#"$best_destination"}"
+    remainder="${remainder#/}"
+    if [[ -z "$remainder" ]]; then
+        printf '%s\n' "$best_source"
+    elif [[ "$best_source" == "." ]]; then
+        printf '%s\n' "$remainder"
+    else
+        printf '%s/%s\n' "${best_source%/}" "$remainder"
+    fi
+}
+
+register_package() {
+    local package_name="$1"
+    local package_patch="${STAGED_PATCHES}/${package_name}/${PATCH_NAME}"
+
+    if ! grep -Fqx "$package_name" "$PACKAGES_FILE"; then
+        printf '%s\n' "$package_name" >> "$PACKAGES_FILE"
+    fi
+
+    mkdir -p "$(dirname "$package_patch")"
+    CURRENT_PATCH="$package_patch"
+}
+
+classify_diff() {
+    local header="$1"
+    local old_path
+    local new_path
+    local mapped_old_path
+    local mapped_new_path
+    local old_vendor
+    local old_package
+    local new_vendor
+    local new_package
+    local direct_diff_regex='^diff --git a/vendor/([^/]+)/([^/]+)/(.+) b/vendor/([^/]+)/([^/]+)/(.+)$'
+    local root_diff_regex='^diff --git a/(.+) b/(.+)$'
+    local package_part_regex='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+
+    CURRENT_KIND="unassigned"
+    CURRENT_VENDOR=""
+    CURRENT_PACKAGE_DIRECTORY=""
+    CURRENT_PATCH="$UNASSIGNED_PATCH"
+
+    if [[ "$header" =~ $direct_diff_regex ]]; then
+        old_vendor="${BASH_REMATCH[1]}"
+        old_package="${BASH_REMATCH[2]}"
+        new_vendor="${BASH_REMATCH[4]}"
+        new_package="${BASH_REMATCH[5]}"
+        if [[ "$old_vendor" == "$new_vendor" \
+            && "$old_package" == "$new_package" \
+            && "$old_vendor" != "bin" \
+            && "$old_vendor" =~ $package_part_regex \
+            && "$old_package" =~ $package_part_regex ]]; then
+            CURRENT_KIND="direct"
+            CURRENT_VENDOR="$old_vendor"
+            CURRENT_PACKAGE_DIRECTORY="$old_package"
+            register_package "${CURRENT_VENDOR}/${CURRENT_PACKAGE_DIRECTORY}"
+            return
+        fi
+    fi
+
+    if [[ "$header" =~ $root_diff_regex ]]; then
+        old_path="${BASH_REMATCH[1]}"
+        new_path="${BASH_REMATCH[2]}"
+        if mapped_old_path="$(map_magento_base_path "$old_path")" \
+            && mapped_new_path="$(map_magento_base_path "$new_path")"; then
+            if [[ -n "$mapped_old_path" && -n "$mapped_new_path" ]]; then
+                CURRENT_KIND="base"
+                CURRENT_VENDOR="magento"
+                CURRENT_PACKAGE_DIRECTORY="magento2-base"
+                register_package "magento/magento2-base"
+                return
+            fi
+        fi
+    fi
+
+    printf '%s\n' "$header" >> "$UNASSIGNED_HEADERS"
+}
+
+rewrite_direct_line() {
+    REWRITTEN_LINE="$1"
+}
+
+rewrite_base_line() {
+    local line="$1"
+    local old_path
+    local new_path
+    local mapped_old_path
+    local mapped_new_path
+    local single_path
+    local mapped_path
+    local package_prefix="vendor/magento/magento2-base"
+    local root_diff_regex='^diff --git a/(.+) b/(.+)$'
+    local old_header_regex='^--- a/(.+)$'
+    local new_header_regex='^\+\+\+ b/(.+)$'
+    local rename_from_regex='^rename from (.+)$'
+    local rename_to_regex='^rename to (.+)$'
+    local copy_from_regex='^copy from (.+)$'
+    local copy_to_regex='^copy to (.+)$'
+    local binary_regex='^Binary files a/(.+) and b/(.+) differ$'
+
+    REWRITTEN_LINE="$line"
+    if [[ "$line" =~ $root_diff_regex ]]; then
+        old_path="${BASH_REMATCH[1]}"
+        new_path="${BASH_REMATCH[2]}"
+        mapped_old_path="$(map_magento_base_path "$old_path")" || fail "Cannot map Magento base path: $old_path"
+        mapped_new_path="$(map_magento_base_path "$new_path")" || fail "Cannot map Magento base path: $new_path"
+        REWRITTEN_LINE="diff --git a/${package_prefix}/${mapped_old_path} b/${package_prefix}/${mapped_new_path}"
+    elif [[ "$line" =~ $old_header_regex ]]; then
+        single_path="${BASH_REMATCH[1]}"
+        mapped_path="$(map_magento_base_path "$single_path")" || fail "Cannot map Magento base path: $single_path"
+        REWRITTEN_LINE="--- a/${package_prefix}/${mapped_path}"
+    elif [[ "$line" =~ $new_header_regex ]]; then
+        single_path="${BASH_REMATCH[1]}"
+        mapped_path="$(map_magento_base_path "$single_path")" || fail "Cannot map Magento base path: $single_path"
+        REWRITTEN_LINE="+++ b/${package_prefix}/${mapped_path}"
+    elif [[ "$line" =~ $rename_from_regex ]]; then
+        single_path="${BASH_REMATCH[1]}"
+        mapped_path="$(map_magento_base_path "$single_path")" || fail "Cannot map Magento base path: $single_path"
+        REWRITTEN_LINE="rename from ${package_prefix}/${mapped_path}"
+    elif [[ "$line" =~ $rename_to_regex ]]; then
+        single_path="${BASH_REMATCH[1]}"
+        mapped_path="$(map_magento_base_path "$single_path")" || fail "Cannot map Magento base path: $single_path"
+        REWRITTEN_LINE="rename to ${package_prefix}/${mapped_path}"
+    elif [[ "$line" =~ $copy_from_regex ]]; then
+        single_path="${BASH_REMATCH[1]}"
+        mapped_path="$(map_magento_base_path "$single_path")" || fail "Cannot map Magento base path: $single_path"
+        REWRITTEN_LINE="copy from ${package_prefix}/${mapped_path}"
+    elif [[ "$line" =~ $copy_to_regex ]]; then
+        single_path="${BASH_REMATCH[1]}"
+        mapped_path="$(map_magento_base_path "$single_path")" || fail "Cannot map Magento base path: $single_path"
+        REWRITTEN_LINE="copy to ${package_prefix}/${mapped_path}"
+    elif [[ "$line" =~ $binary_regex ]]; then
+        old_path="${BASH_REMATCH[1]}"
+        new_path="${BASH_REMATCH[2]}"
+        mapped_old_path="$(map_magento_base_path "$old_path")" || fail "Cannot map Magento base path: $old_path"
+        mapped_new_path="$(map_magento_base_path "$new_path")" || fail "Cannot map Magento base path: $new_path"
+        REWRITTEN_LINE="Binary files a/${package_prefix}/${mapped_old_path} and b/${package_prefix}/${mapped_new_path} differ"
+    fi
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    usage
+    exit 0
+fi
+
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+    usage >&2
+    exit 1
+fi
+
+require_command git
+require_command jq
+
+load_patches
+
+PATCH_FILE="$1"
+[[ -f "$PATCH_FILE" ]] || fail "Patch file not found: $PATCH_FILE"
+PATCH_DIRECTORY="$(cd "$(dirname "$PATCH_FILE")" && pwd -P)"
+PATCH_FILE="${PATCH_DIRECTORY}/$(basename "$PATCH_FILE")"
+PATCH_NAME="$(basename "$PATCH_FILE")"
+case "$PATCH_NAME" in
+    *.patch)
+        PATCH_LABEL="${PATCH_NAME%.patch}"
+        ;;
+    *.diff)
+        PATCH_LABEL="${PATCH_NAME%.diff}"
+        ;;
+    *)
+        PATCH_LABEL="$PATCH_NAME"
+        ;;
+esac
+
+OUTPUT_ARGUMENT="${2:-$PATCHES_ROOT}"
+if [[ "$OUTPUT_ARGUMENT" == /* ]]; then
+    OUTPUT_CANDIDATE="$OUTPUT_ARGUMENT"
+else
+    OUTPUT_CANDIDATE="${MAGENTO_ROOT}/${OUTPUT_ARGUMENT}"
+fi
+OUTPUT_DIR="$(normalize_path "$OUTPUT_CANDIDATE")" || fail "Invalid output path: $OUTPUT_ARGUMENT"
+if [[ "$OUTPUT_DIR" == "$MAGENTO_ROOT" || "$OUTPUT_DIR" != "$MAGENTO_ROOT/"* ]]; then
+    fail "Output directory must be inside the Magento root: $MAGENTO_ROOT"
+fi
+OUTPUT_RELATIVE="${OUTPUT_DIR#"$MAGENTO_ROOT"/}"
+
+git apply --numstat "$PATCH_FILE" >/dev/null || fail "Patch is not a valid Git diff: $PATCH_FILE"
+
+STAGED_PATCHES="${TEMP_DIRECTORY}/patches"
+PACKAGES_FILE="${TEMP_DIRECTORY}/packages"
+UNASSIGNED_PATCH="${TEMP_DIRECTORY}/unassigned.patch"
+UNASSIGNED_HEADERS="${TEMP_DIRECTORY}/unassigned-headers"
+MAGENTO_BASE_MAP="${TEMP_DIRECTORY}/magento-base-map"
+JSON_WORK="${TEMP_DIRECTORY}/patches.json"
+JSON_NEXT="${TEMP_DIRECTORY}/patches.next.json"
+mkdir -p "$STAGED_PATCHES"
+: > "$PACKAGES_FILE"
+: > "$UNASSIGNED_HEADERS"
+: > "$MAGENTO_BASE_MAP"
+
+MAGENTO_BASE_COMPOSER="${MAGENTO_ROOT}/vendor/magento/magento2-base/composer.json"
+if [[ -f "$MAGENTO_BASE_COMPOSER" ]]; then
+    jq -r '.extra.map[]? | select((type == "array") and (length == 2) and ((.[0] | type) == "string") and ((.[1] | type) == "string")) | @tsv' \
+        "$MAGENTO_BASE_COMPOSER" > "$MAGENTO_BASE_MAP"
+fi
+
+FOUND_DIFF=0
+CURRENT_KIND=""
+CURRENT_VENDOR=""
+CURRENT_PACKAGE_DIRECTORY=""
+CURRENT_PATCH=""
+REWRITTEN_LINE=""
+while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == 'diff --git '* ]]; then
+        FOUND_DIFF=1
+        classify_diff "$line"
+    elif [[ $FOUND_DIFF -eq 0 ]]; then
+        if [[ -n "$line" ]]; then
+            fail "Unsupported content before the first diff header"
+        fi
+        continue
+    fi
+
+    case "$CURRENT_KIND" in
+        direct)
+            rewrite_direct_line "$line"
+            ;;
+        base)
+            rewrite_base_line "$line"
+            ;;
+        unassigned)
+            REWRITTEN_LINE="$line"
+            ;;
+        *)
+            fail "Internal parser state is invalid"
+            ;;
+    esac
+    printf '%s\n' "$REWRITTEN_LINE" >> "$CURRENT_PATCH"
+done < "$PATCH_FILE"
+
+[[ $FOUND_DIFF -eq 1 ]] || fail "Patch contains no diff sections"
+[[ -s "$PACKAGES_FILE" ]] || fail "Patch contains no assignable Composer package sections"
+
+while IFS= read -r package_name; do
+    staged_patch="${STAGED_PATCHES}/${package_name}/${PATCH_NAME}"
+    git apply --numstat "$staged_patch" >/dev/null || fail "Generated patch is invalid: $package_name"
+done < "$PACKAGES_FILE"
+
+if [[ -s "$UNASSIGNED_PATCH" ]]; then
+    git apply --numstat "$UNASSIGNED_PATCH" >/dev/null || fail "Generated unassigned patch is invalid"
+fi
+
+cp "$REGISTRY" "$JSON_WORK"
+while IFS= read -r package_name; do
+    registry_path="${OUTPUT_RELATIVE}/${package_name}/${PATCH_NAME}"
+    jq --indent 4 \
+        --arg package "$package_name" \
+        --arg label "$PATCH_LABEL" \
+        --arg path "$registry_path" \
+        '(.patches[$package] // {}) as $packagePatches
+        | ($packagePatches | to_entries | map(select(.value == $path))) as $matchingPatches
+        | if ($matchingPatches | length) == 0 then
+            .patches[$package] = ($packagePatches + {($label): $path})
+          else
+            ($matchingPatches[0].key) as $keptLabel
+            | .patches[$package] = ($packagePatches | with_entries(select((.value != $path) or (.key == $keptLabel))))
+          end' \
+        "$JSON_WORK" > "$JSON_NEXT"
+    mv "$JSON_NEXT" "$JSON_WORK"
+done < "$PACKAGES_FILE"
+jq empty "$JSON_WORK"
+
+while IFS= read -r package_name; do
+    target_directory="${OUTPUT_DIR}/${package_name}"
+    mkdir -p "$target_directory"
+    mv "${STAGED_PATCHES}/${package_name}/${PATCH_NAME}" "${target_directory}/${PATCH_NAME}"
+done < "$PACKAGES_FILE"
+
+if [[ -s "$UNASSIGNED_PATCH" ]]; then
+    mkdir -p "${OUTPUT_DIR}/_unassigned"
+    mv "$UNASSIGNED_PATCH" "${OUTPUT_DIR}/_unassigned/${PATCH_NAME}"
+fi
+
+save_patches "$JSON_WORK"
+
+declare -a WRITTEN_PATCHES=()
+while IFS= read -r package_name; do
+    WRITTEN_PATCHES[${#WRITTEN_PATCHES[@]}]="${OUTPUT_DIR}/${package_name}/${PATCH_NAME}"
+done < "$PACKAGES_FILE"
+FIXED_PATHS="${TEMP_DIRECTORY}/fixed-paths"
+"${SCRIPT_DIR}/patches-fix-paths" "${WRITTEN_PATCHES[@]}" > "$FIXED_PATHS" \
+    || fail "Patches were written, but their paths could not be fixed. Run bin/patches-fix-paths"
+
+printf 'Composer patch split complete.\n'
+while IFS= read -r package_name; do
+    printf '  %s -> %s/%s/%s\n' "$package_name" "$OUTPUT_RELATIVE" "$package_name" "$PATCH_NAME"
+done < "$PACKAGES_FILE"
+sed -n 's/^fixed  \([^ ]*\) .*/  adds files, paths made package-relative: \1/p' "$FIXED_PATHS"
+printf 'Updated: %s\n' "$PATCHES_SOURCE"
+print_install_hint
+
+if [[ -s "$UNASSIGNED_HEADERS" ]]; then
+    printf 'Warning: unassigned sections were saved to %s/_unassigned/%s\n' "$OUTPUT_RELATIVE" "$PATCH_NAME" >&2
+    while IFS= read -r header; do
+        printf '  %s\n' "$header" >&2
+    done < "$UNASSIGNED_HEADERS"
+    exit 2
+fi
+
+exit 0

@@ -96,6 +96,17 @@ bin/mysql                    # MySQL CLI (credentials from env/db.env)
 bin/mysqldump                # database backup
 ```
 
+### Composer patches
+```bash
+bin/patches                  # fix paths, drop obsolete patches, organize, sort, then check
+bin/patches --check          # only report, exit 1 if something needs action
+bin/patches-check            # test the patches against the locked package versions
+bin/patches-refresh          # update line numbers and context of shifted patches
+bin/patches-split <file>     # split a Magento patch by package and register the parts
+bin/vendor-to-artifact <v>   # zip a vendor's packages without their patches
+```
+The list and location of the patches are read from `src/composer.json` (`cweagans/composer-patches` 1.x). Shared code: `compose/lib/patches.sh` and `compose/lib/patches-engine.php`.
+
 ### File sync
 ```bash
 bin/copyfromcontainer <path> # copy from container to host

@@ -370,6 +370,14 @@ bin/detect-versions
 - `bin/n98-magerun2`: Access the [n98-magerun2](https://github.com/netz98/n98-magerun2) CLI. Ex: `bin/n98-magerun2 dev:console`
 - `bin/node`: Run the node binary. Ex. `bin/node --version`
 - `bin/npm`: Run the npm binary. Ex. `bin/npm install`
+- `bin/patches`: Maintain the project's Composer patches: fix paths, drop obsolete patches, move them to `<root>/<vendor>/<module>/`, sort the list, then report what still needs attention. Pass `--check` to only report. See [Composer Patches](#composer-patches).
+- `bin/patches-check`: Test the Composer patches against the clean code of the locked package versions, and report broken, shifted, misplaced, obsolete and unlinked patches. Changes nothing. Pass `--all` to also list the patches that apply exactly.
+- `bin/patches-fix-paths`: Rewrite patches that add files to package-relative paths, so `cweagans/composer-patches` doesn't leave stray copies of those files. Accepts optional files or directories. Ex. `bin/patches-fix-paths --check`
+- `bin/patches-organize`: Move the Composer patches to `<root>/<vendor>/<module>/` and update their paths. Pass a directory to change the root folder. Ex. `bin/patches-organize patches`
+- `bin/patches-prune`: Drop Composer patches that are already part of the package, have no effect, or belong to a package that is no longer installed. Pass `--check` to only report.
+- `bin/patches-refresh`: Update the line numbers and context of patches that apply with an offset or fuzz. Ex. `bin/patches-refresh --check`
+- `bin/patches-sort`: Sort the Composer list of patches by package. Pass `--check` to only report.
+- `bin/patches-split`: Split a Magento patch into one patch per Composer package, and register them in Composer. Ex. `bin/patches-split ~/Downloads/magento.patch`
 - `bin/phpcbf`: Auto-fix PHP_CodeSniffer errors with Magento2 options. Ex. `bin/phpcbf <path-to-extension>`
 - `bin/phpcs`: Run PHP_CodeSniffer with Magento2 options. Ex. `bin/phpcs <path-to-extension>`
 - `bin/phpcs-json-report`: Run PHP_CodeSniffer with Magento2 options and save to `report.json` file. Ex. `bin/phpcs-json-report <path-to-extension>`
@@ -402,6 +410,7 @@ bin/detect-versions
 - `bin/test/unit-coverage`: Generate unit tests coverage reports, saved to the folder `dev/tests/unit/report`. Ex. `bin/test/unit-coverage my-dir`
 - `bin/test/unit-xdebug`: Run unit tests with Xdebug. Ex. `bin/test/unit-xdebug my-dir`
 - `bin/update`: Update your project to the most recent version of `docker-magento`.
+- `bin/vendor-to-artifact`: Convert the installed packages of a vendor to zip artifacts in `src/lib/artifacts/<vendor>/`, without the Composer patches. Ex. `bin/vendor-to-artifact amasty`
 - `bin/xdebug`: _Deprecated._ Xdebug now runs in a dedicated `phpfpm-xdebug` container and is triggered by the `XDEBUG_SESSION` cookie — no toggle script is needed. See the Xdebug sections below for setup.
 
 ## Misc Info
@@ -499,6 +508,58 @@ bin/mysqldump > magento.sql
 First setup Magento Marketplace authentication (details in the [DevDocs](https://experienceleague.adobe.com/en/docs/commerce-operations/installation-guide/prerequisites/authentication-keys)).
 
 Copy `src/auth.json.sample` to `src/auth.json`. Then, update the username and password values with your Magento public and private keys, respectively. Finally, copy the file to the container by running `bin/copytocontainer auth.json`.
+
+### Composer Patches
+
+The `bin/patches*` commands maintain the patches applied by [cweagans/composer-patches](https://github.com/cweagans/composer-patches) 1.x. They need `jq` on the host and running containers.
+
+They read the list of patches from `src/composer.json`, either from `extra.patches` or from the file set in `extra.patches-file`, so there is nothing else to configure:
+
+```json
+"extra": {
+    "composer-exit-on-patch-failure": true,
+    "patches-file": "patches.json"
+}
+```
+
+A typical workflow:
+
+```
+# Add a Magento patch, split by Composer package
+bin/patches-split ~/Downloads/magento.patch
+
+# After upgrading packages: drop obsolete patches, then report broken and shifted ones
+bin/patches
+
+# Update the line numbers of shifted patches
+bin/patches-refresh
+
+# Reinstall the affected packages
+bin/composer install
+```
+
+`bin/patches --check` only reports, and exits with `1` if something needs action.
+
+Composer runs inside the container, so the patches folder and the patches file must be linked to it. Put these links in `compose.override.yaml`, as `bin/update` overwrites `compose.dev.yaml`:
+
+```yaml
+# compose.override.yaml
+services:
+  app:
+    volumes: &patchvolumes
+      - ./src/patches.json:/var/www/html/patches.json:cached
+      - ./src/patches:/var/www/html/patches:cached
+
+  phpfpm:
+    volumes: *patchvolumes
+
+  phpfpm-xdebug:
+    volumes: *patchvolumes
+```
+
+If a link is missing or wrong, `bin/patches-check` prints the line to add. Run `bin/restart` afterwards. This check needs Docker Compose V2.
+
+Keep patches outside of `lib/artifacts`, as Composer scans artifact folders for packages.
 
 ### Email / Mailcatcher
 

@@ -58,6 +58,14 @@ help:
 	@echo "$(call format,n98-magerun2,'Access the n98-magerun2 CLI.')"
 	@echo "$(call format,node,'Run the node binary.')"
 	@echo "$(call format,npm,'Run the npm binary.')"
+	@echo "$(call format,patches,'Maintain Composer patches: fix paths$(comma) drop obsolete patches$(comma) organize$(comma) sort and check. Pass \`--check\` to only report.')"
+	@echo "$(call format,patches-check,'Report broken$(comma) shifted$(comma) misplaced and obsolete Composer patches.')"
+	@echo "$(call format,patches-fix-paths,'Fix the paths of Composer patches that add files.')"
+	@echo "$(call format,patches-organize,'Move Composer patches to <root>/<vendor>/<module>/ and update their paths.')"
+	@echo "$(call format,patches-prune,'Drop Composer patches that are merged upstream$(comma) have no effect or have no package.')"
+	@echo "$(call format,patches-refresh,'Update the line numbers and context of shifted Composer patches.')"
+	@echo "$(call format,patches-sort,'Sort the Composer list of patches by package.')"
+	@echo "$(call format,patches-split,'Split a Magento patch by Composer package and register the parts.')"
 	@echo "$(call format,phpcbf,'Auto-fix PHP_CodeSniffer errors with Magento2 options.')"
 	@echo "$(call format,phpcs,'Run PHP_CodeSniffer with Magento2 options.')"
 	@echo "$(call format,phpcs-json-report,'Run PHP_CodeSniffer with Magento2 options and save to \`report.json\` file.')"
@@ -89,6 +97,7 @@ help:
 	@echo "$(call format,stopall,'Stop all docker running containers.')"
 	@echo "$(call format,test,'Run unit tests for a specific path.')"
 	@echo "$(call format,update,'Update your project to the latest version of docker-magento.')"
+	@echo "$(call format,vendor-to-artifact,'Convert installed vendor packages to local zip artifacts$(comma) without the Composer patches.')"
 	@echo "$(call format,xdebug,'Deprecated. Xdebug now runs in a dedicated phpfpm-xdebug container$(comma) triggered by the XDEBUG_SESSION cookie. See README.')"
 
 
@@ -194,6 +203,30 @@ node:
 npm:
 	@./bin/npm $(call args)
 	
+patches:
+	@./bin/patches $(call args)
+
+patches-check:
+	@./bin/patches-check $(call args)
+
+patches-fix-paths:
+	@./bin/patches-fix-paths $(call args)
+
+patches-organize:
+	@./bin/patches-organize $(call args)
+
+patches-prune:
+	@./bin/patches-prune $(call args)
+
+patches-refresh:
+	@./bin/patches-refresh $(call args)
+
+patches-sort:
+	@./bin/patches-sort $(call args)
+
+patches-split:
+	@./bin/patches-split $(call args)
+
 phpcbf:
 	@./bin/phpcbf $(call args)
 	
@@ -283,6 +316,9 @@ stopall:
 	
 update:
 	@./bin/update
+
+vendor-to-artifact:
+	@./bin/vendor-to-artifact $(call args)
 
 xdebug:
 	@./bin/xdebug $(call args)

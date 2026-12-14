@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+usage() {
+    cat <<'USAGE'
+Usage: bin/patches [--check]
+
+Maintain the Composer patches of the project. Their list and location are read from
+composer.json. The steps, in this order:
+  1. bin/patches-fix-paths  fix the paths of patches that add files
+  2. bin/patches-prune      drop merged, no-effect and orphan patches
+  3. bin/patches-organize   move patches to <root>/<vendor>/<module>/ in the current root
+  4. bin/patches-sort       sort the list of patches by package
+  5. bin/patches-check      report what still needs attention
+
+  --check     Only report; change nothing and exit 1 if something needs action.
+  -h, --help  Show this help.
+
+To add a Magento patch, run bin/patches-split PATCH_FILE first.
+To update shifted patches, run bin/patches-refresh.
+USAGE
+}
+
+run_step() {
+    printf '\n==> %s\n' "$*"
+    "${SCRIPT_DIR}/$1" "${@:2}" || FAILED=1
+}
+
+FAILED=0
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    --check)
+        run_step patches-fix-paths --check
+        run_step patches-organize --check
+        run_step patches-sort --check
+        run_step patches-check
+        ;;
+    '')
+        run_step patches-fix-paths
+        run_step patches-prune
+        run_step patches-organize
+        run_step patches-sort
+        run_step patches-check
+        ;;
+    *)
+        usage >&2
+        printf 'Error: Unknown argument: %s\n' "$1" >&2
+        exit 1
+        ;;
+esac
+exit "$FAILED"

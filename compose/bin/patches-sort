@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/patches.sh
+source "${SCRIPT_DIR}/../lib/patches.sh"
+
+usage() {
+    cat <<'USAGE'
+Usage: bin/patches-sort [--check]
+
+Sort the packages in the Composer list of patches. The order of the patches inside a
+package is the order they are applied in, so it is kept.
+
+  --check     Only report and exit 1 if the list is not sorted.
+  -h, --help  Show this help.
+USAGE
+}
+
+CHECK_ONLY=0
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    --check)
+        CHECK_ONLY=1
+        ;;
+    '')
+        ;;
+    *)
+        usage >&2
+        fail "Unknown argument: $1"
+        ;;
+esac
+
+require_command sort
+
+load_patches
+printf '%s\n' package2 package10 | LC_ALL=C sort -fV >/dev/null 2>&1 \
+    || fail "The installed sort command does not support natural sorting"
+
+SORTED_KEYS="${TEMP_DIRECTORY}/keys.json"
+SORTED_JSON="${TEMP_DIRECTORY}/patches.json"
+
+jq -c '.patches | keys_unsorted[]' "$REGISTRY" \
+    | LC_ALL=C sort -fV \
+    | jq -s '.' > "$SORTED_KEYS"
+
+jq --indent 4 \
+    --slurpfile sortedKeys "$SORTED_KEYS" \
+    '.patches as $packagePatches
+    | .patches = reduce $sortedKeys[0][] as $package (
+        {};
+        . + {($package): $packagePatches[$package]}
+    )' \
+    "$REGISTRY" > "$SORTED_JSON"
+jq empty "$SORTED_JSON"
+
+if jq -e --slurpfile sorted "$SORTED_JSON" '(.patches | keys_unsorted) == ($sorted[0].patches | keys_unsorted)' "$REGISTRY" >/dev/null; then
+    printf 'Already sorted: %s\n' "$PATCHES_SOURCE"
+    exit 0
+fi
+
+if [[ $CHECK_ONLY -eq 1 ]]; then
+    printf 'Not sorted: %s\n' "$PATCHES_SOURCE"
+    exit 1
+fi
+
+save_patches "$SORTED_JSON"
+printf 'Sorted: %s\n' "$PATCHES_SOURCE"
+if [[ $PATCHES_INLINE -eq 1 ]]; then
+    print_install_hint
+fi

@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/patches.sh
+source "${SCRIPT_DIR}/../lib/patches.sh"
+
+usage() {
+    local command_name
+    command_name="$(basename "$0")"
+    printf 'Usage: bin/%s [--check] [--all] [PATCH_FILE|DIRECTORY ...]\n' "$command_name"
+    printf '\n'
+    printf 'Detect Composer package patches that add files with paths starting with\n'
+    printf 'vendor/<vendor>/<package>/ and rewrite them to package-relative paths (-p1).\n'
+    printf '\n'
+    printf 'cweagans/composer-patches tries -p1, -p0, -p2 and -p4 with the patch command for\n'
+    printf 'each patch; a vendor-prefixed patch that adds files leaves stray copies of those\n'
+    printf 'files inside the package at every level that fails before -p4. Patches that only\n'
+    printf 'change or delete files fail cleanly at those levels and are left as they are.\n'
+    printf '\n'
+    printf '  --check     Report the patches that need a fix and exit 1 if there are any.\n'
+    printf '  --all       Also rewrite vendor-prefixed patches that do not add files.\n'
+    printf '  PATCH_FILE  Patch file, absolute or relative to the current directory.\n'
+    printf '  DIRECTORY   Directory scanned recursively for *.patch and *.diff files.\n'
+    printf '              Default: the registered patches and the patches root folder.\n'
+    printf '\n'
+    printf 'The package of a patch comes from the Composer list of patches, or from its\n'
+    printf '<root>/<vendor>/<package>/ directory when it is not registered.\n'
+}
+
+absolute_path() {
+    local input_path="$1"
+    local directory
+
+    if [[ -d "$input_path" ]]; then
+        (cd "$input_path" && pwd -P)
+        return
+    fi
+
+    directory="$(cd "$(dirname "$input_path")" && pwd -P)"
+    printf '%s/%s\n' "$directory" "$(basename "$input_path")"
+}
+
+relative_to_root() {
+    local input_path="$1"
+
+    if [[ "$input_path" == "${MAGENTO_ROOT}/"* ]]; then
+        printf '%s\n' "${input_path#"${MAGENTO_ROOT}/"}"
+    else
+        printf '%s\n' "$input_path"
+    fi
+}
+
+resolve_package() {
+    local relative_path="$1"
+    local package_name
+    local remainder
+
+    package_name="$(awk -F '\t' -v file="$relative_path" '$1 == file { print $2; exit }' "$REGISTERED_PATCHES")"
+    if [[ -n "$package_name" ]]; then
+        printf '%s\n' "$package_name"
+        return
+    fi
+
+    if [[ "$relative_path" == "${PATCHES_ROOT}/"*/*/* ]]; then
+        remainder="${relative_path#"${PATCHES_ROOT}/"}"
+        printf '%s/%s\n' "${remainder%%/*}" "$(cut -d/ -f2 <<< "$remainder")"
+    fi
+}
+
+numstat() {
+    git apply --numstat -p1 "$1" 2>/dev/null
+}
+
+adds_files() {
+    grep -Eq '^(new file mode |copy to |rename to )|^--- /dev/null$' "$1"
+}
+
+CHECK_ONLY=0
+ALL_PATCHES=0
+declare -a INPUT_PATHS=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --check)
+            CHECK_ONLY=1
+            ;;
+        --all)
+            ALL_PATCHES=1
+            ;;
+        -*)
+            usage >&2
+            fail "Unknown option: $1"
+            ;;
+        *)
+            INPUT_PATHS[${#INPUT_PATHS[@]}]="$1"
+            ;;
+    esac
+    shift
+done
+
+require_command git
+require_command jq
+require_command awk
+
+load_patches
+load_locked_packages
+REGISTERED_PATCHES="${TEMP_DIRECTORY}/registered"
+PATCH_LIST="${TEMP_DIRECTORY}/patch-list"
+REWRITTEN_PATCH="${TEMP_DIRECTORY}/rewritten.patch"
+HEADER_PATHS="${TEMP_DIRECTORY}/header-paths"
+EXPECTED_NUMSTAT="${TEMP_DIRECTORY}/expected-numstat"
+ACTUAL_NUMSTAT="${TEMP_DIRECTORY}/actual-numstat"
+
+jq -r '.[] | [.clean, .package] | @tsv' "$ENTRIES" > "$REGISTERED_PATCHES"
+
+: > "$PATCH_LIST"
+if [[ ${#INPUT_PATHS[@]} -eq 0 ]]; then
+    while IFS= read -r relative_patch; do
+        if [[ -f "${MAGENTO_ROOT}/${relative_patch}" ]]; then
+            printf '%s/%s\n' "$MAGENTO_ROOT" "$relative_patch" >> "$PATCH_LIST"
+        fi
+    done < <(jq -r '.[] | select(.kind == "local") | .clean' "$ENTRIES"; list_root_patches)
+fi
+for input_path in ${INPUT_PATHS[@]+"${INPUT_PATHS[@]}"}; do
+    if [[ "$input_path" != /* && ! -e "$input_path" && -e "${MAGENTO_ROOT}/${input_path}" ]]; then
+        input_path="${MAGENTO_ROOT}/${input_path}"
+    fi
+    [[ -e "$input_path" ]] || fail "Path not found: $input_path"
+    input_path="$(absolute_path "$input_path")"
+    if [[ -d "$input_path" ]]; then
+        find "$input_path" -type f \( -name '*.patch' -o -name '*.diff' \) >> "$PATCH_LIST"
+    else
+        printf '%s\n' "$input_path" >> "$PATCH_LIST"
+    fi
+done
+sort -u -o "$PATCH_LIST" "$PATCH_LIST"
+
+scanned=0
+needs_fix=0
+prefixed_kept=0
+fixed=0
+skipped=0
+errors=0
+
+while IFS= read -r patch_file; do
+    scanned=$((scanned + 1))
+    relative_patch="$(relative_to_root "$patch_file")"
+    package_name="$(resolve_package "$relative_patch")"
+
+    if [[ -z "$package_name" ]]; then
+        printf 'skip   %s (package unknown: not registered and not under %s/<vendor>/<package>/)\n' \
+            "$relative_patch" "$PATCHES_ROOT"
+        skipped=$((skipped + 1))
+        continue
+    fi
+    if jq -e --arg package "$package_name" '.extra.patchLevel[$package]? != null' "$COMPOSER_JSON" >/dev/null; then
+        printf 'skip   %s (%s has a fixed extra.patchLevel)\n' "$relative_patch" "$package_name"
+        skipped=$((skipped + 1))
+        continue
+    fi
+
+    rewrite_patch "$patch_file" "$package_name" "$REWRITTEN_PATCH" "$HEADER_PATHS"
+
+    foreign="$(foreign_packages "$HEADER_PATHS" "$package_name" | paste -sd, -)"
+    if [[ -n "$foreign" ]]; then
+        printf 'error  %s (%s): paths of other packages: %s\n' "$relative_patch" "$package_name" "$foreign" >&2
+        errors=$((errors + 1))
+        continue
+    fi
+
+    if cmp -s "$patch_file" "$REWRITTEN_PATCH"; then
+        continue
+    fi
+
+    if adds_files "$patch_file"; then
+        note="${package_name}, adds files: leaves stray copies"
+    elif [[ $ALL_PATCHES -eq 1 ]]; then
+        note="$package_name"
+    else
+        prefixed_kept=$((prefixed_kept + 1))
+        continue
+    fi
+
+    needs_fix=$((needs_fix + 1))
+
+    if [[ $CHECK_ONLY -eq 1 ]]; then
+        printf 'fix    %s (%s)\n' "$relative_patch" "$note"
+        continue
+    fi
+
+    numstat "$patch_file" | sed "s#vendor/${package_name}/##g" > "$EXPECTED_NUMSTAT" || true
+    if ! numstat "$REWRITTEN_PATCH" > "$ACTUAL_NUMSTAT" || ! cmp -s "$EXPECTED_NUMSTAT" "$ACTUAL_NUMSTAT"; then
+        printf 'error  %s (%s): rewritten patch does not match the original\n' "$relative_patch" "$package_name" >&2
+        errors=$((errors + 1))
+        continue
+    fi
+
+    cat "$REWRITTEN_PATCH" > "$patch_file"
+    printf 'fixed  %s (%s)\n' "$relative_patch" "$note"
+    fixed=$((fixed + 1))
+done < "$PATCH_LIST"
+
+if [[ $CHECK_ONLY -eq 1 ]]; then
+    printf 'Scanned: %d, need a fix: %d, vendor-prefixed without new files (kept): %d, skipped: %d, errors: %d\n' \
+        "$scanned" "$needs_fix" "$prefixed_kept" "$skipped" "$errors"
+    [[ $needs_fix -eq 0 && $errors -eq 0 ]] || exit 1
+    exit 0
+fi
+
+printf 'Scanned: %d, fixed: %d, vendor-prefixed without new files (kept): %d, skipped: %d, errors: %d\n' \
+    "$scanned" "$fixed" "$prefixed_kept" "$skipped" "$errors"
+if [[ $fixed -gt 0 ]]; then
+    printf 'Reinstall the patched packages so cweagans/composer-patches re-applies them and drops stray files.\n'
+fi
+[[ $errors -eq 0 ]] || exit 1

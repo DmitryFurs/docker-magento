@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/patches.sh
+source "${SCRIPT_DIR}/../lib/patches.sh"
+
+usage() {
+    cat <<'USAGE'
+Usage: bin/patches-prune [--check]
+
+Drop the Composer patches that are no longer needed, from the Composer list and
+from disk:
+  merged     already part of the locked package version
+  no-effect  changes only whitespace, comments or unused imports
+  orphan     the package is not in composer.lock
+
+The remaining patches are tested again first; if any of them would apply worse
+without the dropped ones, nothing is changed.
+
+  --check     Only report the patches to drop and exit 1 if there are any.
+  -h, --help  Show this help.
+USAGE
+}
+
+CHECK_ONLY=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --check)
+            CHECK_ONLY=1
+            ;;
+        *)
+            usage >&2
+            fail "Unknown argument: $1"
+            ;;
+    esac
+    shift
+done
+
+load_patches
+REPORT="${TEMP_DIRECTORY}/report.json"
+DROPPED="${TEMP_DIRECTORY}/dropped.json"
+RETEST="${TEMP_DIRECTORY}/retest.json"
+NEXT_JSON="${TEMP_DIRECTORY}/pruned.json"
+
+run_patches_engine "$REPORT"
+jq '[.[] | select(.status | IN("merged", "no-effect", "orphan"))]' "$REPORT" > "$DROPPED"
+if jq -e 'length == 0' "$DROPPED" >/dev/null; then
+    printf 'No obsolete patches.\n'
+    exit 0
+fi
+
+if [[ $CHECK_ONLY -eq 1 ]]; then
+    jq -r '.[] | "drop   \(.path) (\(.status): \(.details | join("; ")))"' "$DROPPED"
+    exit 1
+fi
+
+declare -a EXCLUDES=()
+while IFS= read -r excluded; do
+    EXCLUDES[${#EXCLUDES[@]}]="--exclude=${excluded}"
+done < <(jq -r '.[] | "\(.package):\(.label)"' "$DROPPED")
+run_patches_engine "$RETEST" "${EXCLUDES[@]}"
+
+WORSE="$(jq -r --slurpfile before "$REPORT" '
+    ($before[0] | map({key: "\(.package):\(.label)", value: .}) | from_entries) as $previous
+    | .[]
+    | select(.package != "")
+    | $previous["\(.package):\(.label)"] as $old
+    | select(.rank > $old.rank)
+    | "  \(.path): \($old.status) -> \(.status)"
+' "$RETEST")"
+if [[ -n "$WORSE" ]]; then
+    jq -r '.[] | "  \(.path) (\(.status))"' "$DROPPED" >&2
+    printf 'Dropping the patches above would break these, so nothing was changed:\n%s\n' "$WORSE" >&2
+    exit 1
+fi
+
+jq --slurpfile dropped "$DROPPED" '
+    reduce $dropped[0][] as $patch (.;
+        del(.patches[$patch.package][$patch.label])
+        | if (.patches[$patch.package] | length) == 0 then del(.patches[$patch.package]) else . end
+    )
+' "$REGISTRY" > "$NEXT_JSON"
+save_patches "$NEXT_JSON"
+
+while IFS=$'\t' read -r path status kind; do
+    printf 'dropped  %s (%s)\n' "$path" "$status"
+    if [[ "$kind" != "local" ]] || jq -e --arg path "$path" 'any(.[]; .clean == $path)' "$ENTRIES" >/dev/null; then
+        continue
+    fi
+    rm -f "${MAGENTO_ROOT}/${path}"
+    remove_empty_directories "$(dirname "$path")"
+done < <(jq -r '.[] | [.clean, .status, .kind] | @tsv' "$DROPPED")
+
+print_install_hint

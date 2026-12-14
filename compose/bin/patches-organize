@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/patches.sh
+source "${SCRIPT_DIR}/../lib/patches.sh"
+
+usage() {
+    cat <<'USAGE'
+Usage: bin/patches-organize [--check] [ROOT_DIR]
+
+Move every registered Composer patch to <root>/<vendor>/<module>/ and update its path
+in the Composer list. The root folder is the one most of the patches already use; it
+changes only when ROOT_DIR is given.
+
+  --check     Only report the changes and exit 1 if there are any.
+  ROOT_DIR    Use this root folder instead, relative to the Magento root.
+  -h, --help  Show this help.
+
+A patch registered for several packages is copied to each of them. Files outside the
+Magento root are copied, and the originals are kept. Patches in vendor/, remote patches
+and patches made for another module are left where they are. The root folder cannot be in
+an artifact folder, lib/web, lib/internal, pub, var, generated or vendor.
+USAGE
+}
+
+CHECK_ONLY=0
+ROOT_ARGUMENT=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --check)
+            CHECK_ONLY=1
+            ;;
+        -*)
+            usage >&2
+            fail "Unknown option: $1"
+            ;;
+        *)
+            [[ -z "$ROOT_ARGUMENT" ]] || fail "Only one root folder can be given"
+            ROOT_ARGUMENT="$1"
+            ;;
+    esac
+    shift
+done
+
+load_patches
+load_locked_packages
+if [[ -n "$ROOT_ARGUMENT" ]]; then
+    PATCHES_ROOT="$(jq -n --arg path "$ROOT_ARGUMENT" '{path: $path}' | patches_jq '.path | clean_path' -r)"
+    case "$PATCHES_ROOT" in
+        ''|/*|..|../*|vendor|vendor/*)
+            fail "The root folder must be inside the Magento root and outside vendor/: $ROOT_ARGUMENT"
+            ;;
+    esac
+fi
+
+# shellcheck disable=SC2016
+RESERVED="$(patches_jq '. as $composer | $root | reserved_folder($composer) | select(. != null)
+    | "\(.folder)/ is \(.reason)"' -r --arg root "$PATCHES_ROOT" "$COMPOSER_JSON")"
+if [[ -n "$RESERVED" ]]; then
+    fail "${PATCHES_ROOT}/ is not a good root folder: ${RESERVED}. Choose another one, for example: bin/patches-organize ${DEFAULT_PATCHES_ROOT}"
+fi
+
+PLANNED_TARGETS="${TEMP_DIRECTORY}/planned-targets"
+UPDATES="${TEMP_DIRECTORY}/updates"
+MOVES="${TEMP_DIRECTORY}/moves"
+HEADER_PATHS="${TEMP_DIRECTORY}/header-paths"
+NEXT_REGISTRY="${TEMP_DIRECTORY}/organized.json"
+: > "$UPDATES"
+: > "$MOVES"
+jq -r '.[] | select(.kind == "local") | .clean' "$ENTRIES" > "$PLANNED_TARGETS"
+
+free_target() {
+    local source_file="$1"
+    local folder="$2"
+    local name="$3"
+    local stem="${name%.*}"
+    local extension=""
+    local target="${folder}/${name}"
+    local number=2
+
+    if [[ "$name" == *.* ]]; then
+        extension=".${name##*.}"
+    fi
+    while grep -Fqx "$target" "$PLANNED_TARGETS" \
+        || { [[ -e "${MAGENTO_ROOT}/${target}" ]] && [[ ! "$source_file" -ef "${MAGENTO_ROOT}/${target}" ]]; }; do
+        target="${folder}/${stem}-${number}${extension}"
+        number=$((number + 1))
+    done
+    printf '%s\n' "$target"
+}
+
+left=0
+# shellcheck disable=SC2016
+while IFS= read -r entry; do
+    package="$(jq -r '.package' <<< "$entry")"
+    label="$(jq -r '.label' <<< "$entry")"
+    path="$(jq -r '.path' <<< "$entry")"
+    clean="$(jq -r '.clean' <<< "$entry")"
+    kind="$(jq -r '.kind' <<< "$entry")"
+    folder="${PATCHES_ROOT}/${package}"
+    source_file="$(host_path "$clean")"
+    reason=""
+
+    if [[ "$kind" == "vendor" ]]; then
+        reason="belongs to an installed package"
+    elif [[ ! -f "$source_file" ]]; then
+        reason="the file does not exist"
+    else
+        rewrite_patch "$source_file" "$package" /dev/null "$HEADER_PATHS"
+        foreign="$(foreign_packages "$HEADER_PATHS" "$package" | paste -sd, -)"
+        if [[ -n "$foreign" ]]; then
+            reason="registered for ${package}, but changes files of ${foreign}"
+        fi
+    fi
+    if [[ -n "$reason" ]]; then
+        printf 'left     %s (%s)\n' "$clean" "$reason"
+        left=$((left + 1))
+        continue
+    fi
+
+    target="$clean"
+    if [[ "$(dirname "$clean")" != "$folder" ]]; then
+        target="$(free_target "$source_file" "$folder" "$(basename "$clean")")"
+        if [[ "$source_file" -ef "${MAGENTO_ROOT}/${target}" ]]; then
+            printf 'left     %s (differs from %s only in letter case: rename it by hand)\n' "$clean" "$target"
+            left=$((left + 1))
+            continue
+        fi
+        printf '%s\n' "$target" >> "$PLANNED_TARGETS"
+        printf '%s\t%s\t%s\n' "$clean" "$target" "$kind" >> "$MOVES"
+        printf '%s  %s -> %s\n' "$([[ "$kind" == "local" ]] && printf 'move   ' || printf 'copy   ')" "$clean" "$target"
+    else
+        printf 'path     %s -> %s\n' "$path" "$target"
+    fi
+    jq -nc --arg package "$package" --arg label "$label" --arg path "$target" \
+        '{package: $package, label: $label, path: $path}' >> "$UPDATES"
+done < <(patches_jq '.[] | select(location_problem($root) != null)' -c --arg root "$PATCHES_ROOT" "$ENTRIES")
+
+if [[ ! -s "$UPDATES" ]]; then
+    if [[ $left -eq 0 ]]; then
+        printf 'All patches are in %s/<vendor>/<module>/.\n' "$PATCHES_ROOT"
+    else
+        printf 'Nothing to move, left as they are: %d\n' "$left"
+    fi
+    exit 0
+fi
+if [[ $CHECK_ONLY -eq 1 ]]; then
+    exit 1
+fi
+
+while IFS=$'\t' read -r source target kind; do
+    mkdir -p "$(dirname "${MAGENTO_ROOT}/${target}")"
+    cp -p "$(host_path "$source")" "${MAGENTO_ROOT}/${target}"
+done < "$MOVES"
+
+jq --slurpfile updates "$UPDATES" '
+    reduce $updates[] as $update (.; .patches[$update.package][$update.label] = $update.path)
+' "$REGISTRY" > "$NEXT_REGISTRY"
+save_patches "$NEXT_REGISTRY"
+
+while IFS=$'\t' read -r source target kind; do
+    if [[ "$kind" != "local" ]] || jq -e --arg path "$source" 'any(.[]; .clean == $path)' "$ENTRIES" >/dev/null; then
+        continue
+    fi
+    rm -f "${MAGENTO_ROOT}/${source}"
+    remove_empty_directories "$(dirname "$source")"
+done < "$MOVES"
+
+printf 'Updated: %s\n' "$PATCHES_SOURCE"
+find_docker_problems | jq -r '"docker   \(.path): \(.details | join("; "))"'
+print_install_hint

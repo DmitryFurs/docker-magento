@@ -23,7 +23,8 @@ in `src/` (the Magento app), not at the project root:
 ├── bin/mcp           <- launcher
 ├── mcp/server.js     <- this server (resolves the env root as its own ../)
 └── src/              <- open Claude Code / Codex HERE
-    └── .mcp.json     <- command: ../bin/mcp   (created by bin/setup-mcp)
+    ├── .mcp.json             <- command: ../bin/mcp   (created by bin/setup-mcp)
+    └── .codex/config.toml    <- the same for Codex    (created by bin/setup-mcp)
 ```
 
 The server spawns every `bin/*` script with the working directory set to the project root, so it
@@ -34,24 +35,19 @@ works no matter where the AI tool is opened.
 Run once per project (also run automatically by `bin/setup`):
 
 ```bash
-bin/setup-mcp
+bin/setup-mcp          # or: bin/setup-mcp claude, bin/setup-mcp codex
 ```
 
-This creates/updates `src/.mcp.json` with the `docker-magento` server (`command: ../bin/mcp`),
-**preserving any other MCP servers** already configured there, and prints a ready-to-paste Codex
-config snippet.
+This creates/updates `src/.mcp.json` and `src/.codex/config.toml` with the `docker-magento` server,
+**preserving any other MCP servers** and settings already there. If `src/.mcp.json` is not valid
+JSON, it stops without changing it.
 
 - **Claude Code / Cursor / Windsurf:** open the tool in `src/`; it picks up `src/.mcp.json`
   automatically. `src/.mcp.json` is gitignored by the Magento `.gitignore`, so it stays a local,
   per-developer file (whitelist it in `src/.gitignore` if you want to commit and share it).
-- **OpenAI Codex:** Codex reads MCP servers from the global `~/.codex/config.toml`, so add the
-  printed snippet (one entry per project, with the absolute path to `<project>/bin/mcp`):
-
-  ```toml
-  [mcp_servers.myproject-docker-magento]
-  command = "/absolute/path/to/myproject/bin/mcp"
-  args = []
-  ```
+- **OpenAI Codex:** open it in `src/` and trust the project, as Codex ignores `.codex/config.toml`
+  of untrusted projects. The file contains the absolute path of `bin/mcp` on your computer, so
+  don't commit it.
 
 ## Tools
 

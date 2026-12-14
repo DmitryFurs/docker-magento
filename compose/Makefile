@@ -98,7 +98,7 @@ help:
 	@echo "$(call format,setup-grunt,'Install and configure Grunt JavaScript task runner.')"
 	@echo "$(call format,setup-install,'Automates the installation process for a Magento instance.')"
 	@echo "$(call format,setup-integration-tests,'Script to set up integration tests.')"
-	@echo "$(call format,setup-mcp,'Seed src/.mcp.json so AI tools (Claude/Codex) use the docker-magento MCP server.')"
+	@echo "$(call format,setup-mcp,'Add the docker-magento MCP server to Claude and Codex.')"
 	@echo "$(call format,setup-nginx,'Update Magento nginx.conf for cookie-triggered Xdebug routing. Auto-run by bin/setup; can be re-run for existing setups.')"
 	@echo "$(call format,setup-opensearch,'Point Magento to the OpenSearch container.')"
 	@echo "$(call format,setup-pwa-studio,'(BETA) Install PWA Studio.')"
@@ -341,7 +341,7 @@ setup-integration-tests:
 	@./bin/setup-integration-tests
 
 setup-mcp:
-	@./bin/setup-mcp
+	@./bin/setup-mcp $(call args)
 
 setup-nginx:
 	@./bin/setup-nginx

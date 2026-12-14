@@ -1,50 +1,98 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 SRC="$ROOT/src"
-MCP_JSON="$SRC/.mcp.json"
-PROJECT_NAME="$(basename "$ROOT")"
+CLAUDE_CONFIG="$SRC/.mcp.json"
+CODEX_CONFIG="$SRC/.codex/config.toml"
 
-if [ ! -d "$SRC" ]; then
-  echo "Error: $SRC not found. Run this from a project root after bin/download / bin/setup." >&2
+usage() {
+  cat <<'USAGE'
+Usage: bin/setup-mcp [claude|codex|all]
+
+Adds the docker-magento MCP server to the AI tools of this project. Other
+servers and settings in these files are kept. The default is all.
+
+  claude   src/.mcp.json, also read by other tools
+  codex    src/.codex/config.toml
+USAGE
+}
+
+die() {
+  echo "Error: $1" >&2
   exit 1
-fi
+}
 
-if command -v node >/dev/null 2>&1; then
-  node - "$MCP_JSON" "../bin/mcp" <<'NODE'
+TARGET="${1:-all}"
+case "$TARGET" in
+  claude|codex|all) ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage >&2; exit 1 ;;
+esac
+
+[ -d "$SRC" ] || die "$SRC not found. Run this after bin/download or bin/setup."
+command -v node >/dev/null 2>&1 || die "The MCP server needs Node.js on your computer. Install it and run bin/setup-mcp again."
+
+setup_claude() {
+  node - "$CLAUDE_CONFIG" "../bin/mcp" <<'NODE'
 const fs = require('fs');
 const [file, command] = process.argv.slice(2);
-let json = {};
-try { json = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { json = {}; }
-if (typeof json !== 'object' || json === null) json = {};
-json.mcpServers = json.mcpServers || {};
-json.mcpServers['docker-magento'] = { command, args: [] };
-fs.writeFileSync(file, JSON.stringify(json, null, 2) + '\n');
-NODE
-  echo "Updated $MCP_JSON (docker-magento -> ../bin/mcp), preserving any other MCP servers."
-elif [ ! -f "$MCP_JSON" ]; then
-  cat > "$MCP_JSON" <<'JSON'
-{
-  "mcpServers": {
-    "docker-magento": {
-      "command": "../bin/mcp",
-      "args": []
-    }
+const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+const stop = (message) => {
+  console.error(`Error: ${file} ${message}. Fix it and run bin/setup-mcp again, nothing was changed.`);
+  process.exit(1);
+};
+const content = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+let config = {};
+if (content.trim() !== '') {
+  try {
+    config = JSON.parse(content);
+  } catch (error) {
+    stop(`is not valid JSON (${error.message})`);
   }
 }
-JSON
-  echo "Wrote $MCP_JSON (docker-magento -> ../bin/mcp)."
-else
-  echo "Warning: node not found and $MCP_JSON already exists; not overwriting." >&2
-  echo "Add this server manually under \"mcpServers\":" >&2
-  echo '  "docker-magento": { "command": "../bin/mcp", "args": [] }' >&2
+if (!isObject(config)) stop('must contain a JSON object');
+config.mcpServers = config.mcpServers ?? {};
+if (!isObject(config.mcpServers)) stop('must have an object in "mcpServers"');
+const current = config.mcpServers['docker-magento'];
+config.mcpServers['docker-magento'] = { ...(isObject(current) ? current : {}), command, args: [] };
+fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
+NODE
+  echo "Updated $CLAUDE_CONFIG"
+}
+
+setup_codex() {
+  mkdir -p "$(dirname "$CODEX_CONFIG")"
+  node - "$CODEX_CONFIG" "$ROOT/bin/mcp" <<'NODE'
+const fs = require('fs');
+const [file, command] = process.argv.slice(2);
+const content = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+const lines = content === '' ? [] : content.replace(/\n$/, '').split('\n');
+const table = /^\s*\[\s*mcp_servers\s*\.\s*(?:docker-magento|"docker-magento"|'docker-magento')\s*\]\s*(?:#.*)?$/;
+const commandLine = `command = ${JSON.stringify(command)}`;
+const start = lines.findIndex((line) => table.test(line));
+if (start === -1) {
+  if (lines.length > 0 && lines[lines.length - 1].trim() !== '') lines.push('');
+  lines.push('[mcp_servers.docker-magento]', commandLine, 'args = []');
+} else {
+  let end = lines.findIndex((line, index) => index > start && /^\s*\[/.test(line));
+  if (end === -1) end = lines.length;
+  const index = lines.findIndex((line, i) => i > start && i < end && /^\s*command\s*=/.test(line));
+  if (index === -1) lines.splice(start + 1, 0, commandLine);
+  else lines[index] = commandLine;
+}
+const updated = lines.join('\n') + '\n';
+if (updated !== content) fs.writeFileSync(file, updated);
+NODE
+  echo "Updated $CODEX_CONFIG"
+  echo "It contains the path of this computer, so do not commit it."
+}
+
+if [ "$TARGET" != codex ]; then
+  setup_claude
+fi
+if [ "$TARGET" != claude ]; then
+  setup_codex
 fi
 
-echo "Open Claude Code or Codex in the src/ directory to use the docker-magento MCP server."
-echo
-echo "For OpenAI Codex (global ~/.codex/config.toml), add:"
-echo
-echo "[mcp_servers.\"${PROJECT_NAME}-docker-magento\"]"
-echo "command = \"$ROOT/bin/mcp\""
-echo "args = []"
+echo "Open the tool in src/, trust the project if it asks, and check docker-magento with /mcp."

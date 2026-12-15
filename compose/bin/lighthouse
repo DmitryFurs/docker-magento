@@ -36,10 +36,13 @@ CHROME_FLAGS=(
     --disable-domain-reliability
     --propagate-iph-for-testing
 )
-STORE_SQL="SELECT CONCAT(s.code, IF(g.default_store_id = s.store_id AND w.default_group_id = g.group_id, CONCAT(',', w.code), '')), s.name, COALESCE(
-    (SELECT value FROM core_config_data c WHERE c.path = 'web/secure/base_url' AND c.scope = 'stores' AND c.scope_id = s.store_id),
-    (SELECT value FROM core_config_data c WHERE c.path = 'web/secure/base_url' AND c.scope = 'websites' AND c.scope_id = s.website_id),
-    (SELECT value FROM core_config_data c WHERE c.path = 'web/secure/base_url' AND c.scope = 'default' AND c.scope_id = 0))
+STORE_SQL="SELECT CONCAT(s.code, IF(g.default_store_id = s.store_id AND w.default_group_id = g.group_id, CONCAT(',', w.code), '')) AS aliases, s.name, COALESCE(
+    (SELECT value FROM core_config_data c WHERE c.path = 'web/secure/base_url' AND c.scope = 'stores' AND c.scope_id = s.store_id AND c.value LIKE 'http%'),
+    (SELECT value FROM core_config_data c WHERE c.path = 'web/unsecure/base_url' AND c.scope = 'stores' AND c.scope_id = s.store_id AND c.value LIKE 'http%'),
+    (SELECT value FROM core_config_data c WHERE c.path = 'web/secure/base_url' AND c.scope = 'websites' AND c.scope_id = s.website_id AND c.value LIKE 'http%'),
+    (SELECT value FROM core_config_data c WHERE c.path = 'web/unsecure/base_url' AND c.scope = 'websites' AND c.scope_id = s.website_id AND c.value LIKE 'http%'),
+    (SELECT value FROM core_config_data c WHERE c.path = 'web/secure/base_url' AND c.scope = 'default' AND c.scope_id = 0 AND c.value LIKE 'http%'),
+    (SELECT value FROM core_config_data c WHERE c.path = 'web/unsecure/base_url' AND c.scope = 'default' AND c.scope_id = 0 AND c.value LIKE 'http%')) AS url
     FROM store s
     JOIN store_website w ON w.website_id = s.website_id
     JOIN store_group g ON g.group_id = s.group_id
@@ -272,10 +275,7 @@ env_for_url() {
 
 read_local_targets() {
     local rows
-    rows="$(
-        load_env db
-        bin/clinotty mysql -h"${MYSQL_HOST}" -u"${MYSQL_USER}" -p"${MYSQL_PASSWORD}" "${MYSQL_DATABASE}" -N -B -e "$STORE_SQL" </dev/null 2>/dev/null
-    )" || fail "Could not read the store list. Are the containers running? A full URL works without them."
+    rows="$(bin/n98-magerun2 db:query "$STORE_SQL" </dev/null 2>/dev/null | tr -d '\r' | tail -n +2)" || fail "Could not read the store list. Are the containers running? A full URL works without them."
     printf '%s\n' "$rows"
 }
 

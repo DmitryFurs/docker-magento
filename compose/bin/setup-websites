@@ -246,7 +246,7 @@ setup_base_urls() {
   for ((i = 0; i < ${#DOMAINS[@]}; i++)); do
     [[ -z "${1:-}" || "$1" == "${DOMAINS[$i]}" ]] || continue
     echo "Setting the base URLs of ${TYPES[$i]} ${CODES[$i]} to https://${DOMAINS[$i]}/"
-    previous="$(stored_base_url web/secure/base_url "${TYPES[$i]}" "$(scope_id "${TYPES[$i]}" "${CODES[$i]}")")"
+    previous="$(stored_base_urls | awk -F, -v scope="${TYPES[$i]}s" -v id="$(scope_id "${TYPES[$i]}" "${CODES[$i]}")" '$1 == scope && $2 == id { print $3 }')"
     [[ -z "$previous" || "$previous" == "https://${DOMAINS[$i]}/" ]] || echo "This replaces $previous"
     for path in web/unsecure/base_url web/secure/base_url; do
       set_config "${TYPES[$i]}" "${CODES[$i]}" "$path" "https://${DOMAINS[$i]}/" \
@@ -369,7 +369,7 @@ command_add() {
   require_containers
   require_no_custom_mapping
   validate_codes
-  MAIN_DOMAIN="$(main_domain)" || die "Could not read the main domain from web/secure/base_url. Set it first with bin/setup-domain-config."
+  MAIN_DOMAIN="$(main_domain)" || die "Could not read the main domain from the base URLs. Set it first with bin/setup-domain-config."
   save_list
   write_nginx_files
   setup_hosts
@@ -395,7 +395,7 @@ command_remove() {
     [ -n "$(find_domain "${removed[0]}")" ] || die "${removed[0]} is not in $LIST_FILE"
   fi
   require_containers
-  MAIN_DOMAIN="$(main_domain)" || die "Could not read the main domain from web/secure/base_url. Set it first with bin/setup-domain-config."
+  MAIN_DOMAIN="$(main_domain)" || die "Could not read the main domain from the base URLs. Set it first with bin/setup-domain-config."
 
   for ((i = 0; i < ${#removed[@]}; i++)); do
     index="$(find_domain "${removed[$i]}")"
@@ -426,7 +426,7 @@ command_apply() {
   require_containers
   require_no_custom_mapping
   validate_codes
-  MAIN_DOMAIN="$(main_domain)" || die "Could not read the main domain from web/secure/base_url. Set it first with bin/setup-domain-config."
+  MAIN_DOMAIN="$(main_domain)" || die "Could not read the main domain from the base URLs. Set it first with bin/setup-domain-config."
   write_nginx_files
   setup_hosts
   setup_base_urls

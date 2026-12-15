@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set +e
 
+# shellcheck source=../lib/composer.sh
+. "$(dirname "$0")/../lib/composer.sh"
+NO_BLOCKING="$(composer_no_blocking)"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 NC='\033[0m'
@@ -12,7 +16,7 @@ install_sampledata() {
     bin/composer config --no-interaction --ansi repositories.venia-sample-data composer https://repo.magento.com
 
     echo -e "${GREEN}Requiring Venia sample data metapackage.${NC}"
-    bin/composer require --no-interaction --ansi magento/venia-sample-data:*
+    bin/composer require --no-interaction --ansi magento/venia-sample-data:* ${NO_BLOCKING:+"$NO_BLOCKING"}
 
     echo -e "${GREEN}Installing Venia sample data modules.${NC}"
     bin/magento setup:upgrade

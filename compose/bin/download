@@ -40,10 +40,14 @@ bin/setup-composer-auth
 
 bin/fixowns
 
+# shellcheck source=../lib/composer.sh
+. "$(dirname "$0")/../lib/composer.sh"
+NO_BLOCKING="$(composer_no_blocking)"
+
 if [ "$EDITION" == "mageos" ]; then
-  bin/clinotty composer create-project --repository-url=https://repo.mage-os.org/ mage-os/project-community-edition="${VERSION}" .
+  bin/clinotty composer create-project --repository-url=https://repo.mage-os.org/ mage-os/project-community-edition="${VERSION}" . ${NO_BLOCKING:+"$NO_BLOCKING"}
 else
-  bin/clinotty composer create-project --repository=https://repo.magento.com/ magento/project-"${EDITION}"-edition="${VERSION}" .
+  bin/clinotty composer create-project --repository=https://repo.magento.com/ magento/project-"${EDITION}"-edition="${VERSION}" . ${NO_BLOCKING:+"$NO_BLOCKING"}
 fi
 
 if [ $? != 0 ]; then

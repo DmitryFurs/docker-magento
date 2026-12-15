@@ -115,6 +115,9 @@ require_command docker
 
 cd "$PROJECT_ROOT"
 
+# shellcheck source=../lib/composer.sh
+. lib/composer.sh
+
 COMPOSER_VERSION="$(bin/clinotty composer --version --no-ansi 2>/dev/null \
     | head -n1 \
     | grep -oE '[0-9]+(\.[0-9]+)+' \
@@ -136,7 +139,8 @@ printf 'Auditing locked packages with composer %s...\n\n' "$COMPOSER_VERSION"
 AUDIT_JSON="$(mktemp "${TMPDIR:-/tmp}/composer-audit.XXXXXX")"
 
 AUDIT_ERROR="$(mktemp "${TMPDIR:-/tmp}/composer-audit-error.XXXXXX")"
-trap 'rm -f "$AUDIT_JSON" "$AUDIT_ERROR"' EXIT
+UPDATE_LOG="$(mktemp "${TMPDIR:-/tmp}/composer-audit-update.XXXXXX")"
+trap 'rm -f "$AUDIT_JSON" "$AUDIT_ERROR" "$UPDATE_LOG"' EXIT
 
 set +e
 bin/clinotty composer audit "${AUDIT_OPTIONS[@]}" > "$AUDIT_JSON" 2> "$AUDIT_ERROR"
@@ -253,13 +257,49 @@ if [ -t 0 ] && [ -t 1 ]; then
     RUNNER=bin/cli
 fi
 
+run_update() {
+    "$RUNNER" composer update "$UPDATE_FLAG" "${UPDATE_PACKAGES[@]}" ${UPDATE_OPTIONS[@]+"${UPDATE_OPTIONS[@]}"} "$@" 2>&1 \
+        | tee "$UPDATE_LOG"
+}
+
+blocked_packages() {
+    tr -d '\r' < "$UPDATE_LOG" \
+        | grep 'not loaded, because' \
+        | grep -oE 'found [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\[' \
+        | sed 's/^found //; s/\[$//' \
+        | sort -u \
+        | paste -sd ' ' -
+}
+
 UPDATE_STATUS=0
-"$RUNNER" composer update "$UPDATE_FLAG" "${UPDATE_PACKAGES[@]}" ${UPDATE_OPTIONS[@]+"${UPDATE_OPTIONS[@]}"} || UPDATE_STATUS=$?
+run_update || UPDATE_STATUS=$?
+
+if [ $UPDATE_STATUS -ne 0 ] && grep -q 'not loaded, because' "$UPDATE_LOG"; then
+    BLOCKED="$(blocked_packages)"
+    printf '\nComposer blocked the update: composer.json allows no version without security\n' >&2
+    printf 'advisories for: %s\n' "${BLOCKED:-see the messages above}" >&2
+    if ! composer_supports_no_blocking "$COMPOSER_VERSION"; then
+        printf 'Update Composer to 2.11 or newer (bin/composer-update), then run bin/composer-audit again.\n' >&2
+        exit $UPDATE_STATUS
+    fi
+    printf 'With --no-blocking, Composer installs the newest allowed versions and still\n' >&2
+    printf 'reports the advisories that remain.\n' >&2
+    if [ $ASSUME_YES -eq 0 ] && [ $DRY_RUN -eq 0 ]; then
+        printf '\n'
+        read -r -p "Retry with --no-blocking? [y/N] " CONFIRMATION
+        case "$CONFIRMATION" in
+            [Yy]|[Yy][Ee][Ss]) ;;
+            *) printf 'Aborted.\n'; exit $UPDATE_STATUS ;;
+        esac
+    fi
+    printf '\nRetrying with --no-blocking...\n\n'
+    UPDATE_STATUS=0
+    run_update --no-blocking || UPDATE_STATUS=$?
+fi
 
 if [ $UPDATE_STATUS -ne 0 ]; then
     printf '\nThe update failed. If a package has no fixed version which composer.json allows,\n' >&2
-    printf 'change its version there first. To update the other packages anyway, with\n' >&2
-    printf 'Composer 2.11 or newer: bin/composer-audit -- --no-blocking\n' >&2
+    printf 'change its version there first.\n' >&2
 fi
 
 exit $UPDATE_STATUS

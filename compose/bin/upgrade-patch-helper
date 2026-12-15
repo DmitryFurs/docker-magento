@@ -2,6 +2,9 @@
 set -euo pipefail
 {
 
+# shellcheck source=../lib/composer.sh
+. "$(dirname "$0")/../lib/composer.sh"
+
 UPGRADE_HELPER_REPO="https://github.com/idhlagency/ampersand-magento2-upgrade-patch-helper"
 UPGRADE_HELPER_PATH="/var/www/upgrade-patch-helper"
 LATEST_CONSTRAINT="*@stable"
@@ -247,13 +250,9 @@ if [[ ${#keep_specs[@]} -gt 0 ]]; then
     collect_kept
 fi
 
-update_help="$(bin/clinotty composer update --help --no-ansi 2>/dev/null || true)"
-for flag in --no-blocking --no-security-blocking; do
-    if [[ "$update_help" == *"$flag "* ]]; then
-        blocking_flag=("$flag")
-        break
-    fi
-done
+if composer_supports_no_blocking; then
+    blocking_flag=(--no-blocking)
+fi
 
 bin/clinotty bash -c "rm -rf $BACKUP_PATH && mkdir -p $BACKUP_PATH && cp composer.json composer.lock $BACKUP_PATH/"
 trap restore EXIT

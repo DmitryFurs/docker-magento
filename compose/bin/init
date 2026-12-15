@@ -5,6 +5,10 @@
 # Exit immediately if a command fails
 set -e
 
+# shellcheck source=../lib/composer.sh
+. "$(dirname "$0")/../lib/composer.sh"
+NO_BLOCKING="$(composer_no_blocking)"
+
 echo ">>> Deploying Magento sample data..."
 bin/magento sampledata:deploy
 
@@ -13,7 +17,7 @@ echo ">>> Running setup upgrade to activate sample data..."
 bin/magento setup:upgrade
 
 echo ">>> Installing DisableTwoFactorAuth module for dev..."
-bin/composer require --dev markshust/magento2-module-disabletwofactorauth
+bin/composer require --dev markshust/magento2-module-disabletwofactorauth ${NO_BLOCKING:+"$NO_BLOCKING"}
 bin/magento module:enable MarkShust_DisableTwoFactorAuth
 bin/magento setup:upgrade
 

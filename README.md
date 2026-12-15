@@ -453,7 +453,7 @@ bin/detect-versions
 - `bin/clinotty`: Run any CLI command with no TTY. Ex. `bin/clinotty chmod u+x bin/magento`
 - `bin/cliq`: The same as `bin/cli`, but pipes all output to `/dev/null`. Useful for a quiet CLI, or implementing long-running processes.
 - `bin/composer`: Run the composer binary. Ex. `bin/composer install`
-- `bin/composer-audit`: List the locked packages with known vulnerabilities and, after confirmation, update only those with their dependencies. `--list` changes nothing and returns `1` if it finds any. Needs Composer 2.4 or later and `jq`. Ex. `bin/composer-audit --list` or `bin/composer-audit --dry-run`
+- `bin/composer-audit`: List the locked packages with known vulnerabilities and, after confirmation, update only those with their dependencies. `--list` changes nothing and returns `1` if it finds any. If Composer blocks the update because `composer.json` allows no version without advisories, it names the packages and, with Composer 2.11 or later, offers to retry with `--no-blocking`. Needs Composer 2.4 or later and `jq`. Ex. `bin/composer-audit --list` or `bin/composer-audit --dry-run`
 - `bin/composer-require-audit`: Write a CSV report of the packages required in `composer.json`: installed and available versions, origin, and support for a target PHP version. Amasty packages are also checked on the vendor website; add `--no-real-latest` to skip that. Ex. `bin/composer-require-audit 8.4`
 - `bin/configure-linux`: Adds the Docker container's IP address to the system's `/etc/hosts` file if it's not already present. Additionally, it prompts the user to open port 9003 for Xdebug if desired.
 - `bin/copyfromcontainer`: Copy folders or files from container to host. Ex. `bin/copyfromcontainer vendor`

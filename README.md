@@ -499,7 +499,7 @@ bin/detect-versions
 - `bin/patches-check`: Test the Composer patches against the clean code of the locked package versions, and report broken, shifted, misplaced, obsolete and unlinked patches. Changes nothing. Pass `--all` to also list the patches that apply exactly.
 - `bin/patches-fix-paths`: Rewrite patches that add files to package-relative paths, so `cweagans/composer-patches` doesn't leave stray copies of those files. Accepts optional files or directories. Ex. `bin/patches-fix-paths --check`
 - `bin/patches-organize`: Move the Composer patches to `<root>/<vendor>/<module>/` and update their paths. Pass a directory to change the root folder. Ex. `bin/patches-organize patches`
-- `bin/patches-prune`: Drop Composer patches that are already part of the package, have no effect, or belong to a package that is no longer installed. Pass `--check` to only report.
+- `bin/patches-prune`: Drop Composer patches that are already part of the package, have no effect, or belong to a package that is no longer installed, and remove empty folders in the patches folder. Pass `--check` to only report.
 - `bin/patches-refresh`: Update the line numbers and context of patches that apply with an offset or fuzz. Ex. `bin/patches-refresh --check`
 - `bin/patches-sort`: Sort the Composer list of patches by package. Pass `--check` to only report.
 - `bin/patches-split`: Split a Magento patch into one patch per Composer package, and register them in Composer. Ex. `bin/patches-split ~/Downloads/magento.patch`

@@ -10,7 +10,7 @@ usage() {
 Usage: bin/patches-prune [--check]
 
 Drop the Composer patches that are no longer needed, from the Composer list and
-from disk:
+from disk, and remove empty folders under the patches root:
   merged     already part of the locked package version
   no-effect  changes only whitespace, comments or unused imports
   orphan     the package is not in composer.lock
@@ -18,7 +18,8 @@ from disk:
 The remaining patches are tested again first; if any of them would apply worse
 without the dropped ones, nothing is changed.
 
-  --check     Only report the patches to drop and exit 1 if there are any.
+  --check     Only report the patches to drop and the empty folders, and exit 1
+              if there are any.
   -h, --help  Show this help.
 USAGE
 }
@@ -49,14 +50,24 @@ NEXT_JSON="${TEMP_DIRECTORY}/pruned.json"
 
 run_patches_engine "$REPORT"
 jq '[.[] | select(.status | IN("merged", "no-effect", "orphan"))]' "$REPORT" > "$DROPPED"
-if jq -e 'length == 0' "$DROPPED" >/dev/null; then
-    printf 'No obsolete patches.\n'
-    exit 0
-fi
+EMPTY_FOLDERS="$(empty_patch_folders)"
 
 if [[ $CHECK_ONLY -eq 1 ]]; then
     jq -r '.[] | "drop   \(.path) (\(.status): \(.details | join("; ")))"' "$DROPPED"
+    while IFS= read -r folder; do
+        [[ -z "$folder" ]] || printf 'empty  %s/\n' "$folder"
+    done <<< "$EMPTY_FOLDERS"
+    if jq -e 'length == 0' "$DROPPED" >/dev/null && [[ -z "$EMPTY_FOLDERS" ]]; then
+        printf 'No obsolete patches.\n'
+        exit 0
+    fi
     exit 1
+fi
+
+if jq -e 'length == 0' "$DROPPED" >/dev/null; then
+    remove_empty_patch_folders
+    printf 'No obsolete patches.\n'
+    exit 0
 fi
 
 declare -a EXCLUDES=()
@@ -95,5 +106,6 @@ while IFS=$'\t' read -r path status kind; do
     rm -f "${MAGENTO_ROOT}/${path}"
     remove_empty_directories "$(dirname "$path")"
 done < <(jq -r '.[] | [.clean, .status, .kind] | @tsv' "$DROPPED")
+remove_empty_patch_folders
 
 print_install_hint

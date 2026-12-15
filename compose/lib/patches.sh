@@ -190,6 +190,37 @@ remove_empty_directories() {
     done
 }
 
+folder_is_empty() {
+    [[ -z "$(find "${MAGENTO_ROOT}/$1" -mindepth 1 ! -type d ! -name .DS_Store -print -quit)" ]]
+}
+
+empty_patch_folders() {
+    local vendor package
+    [[ -n "$PATCHES_ROOT" && "$PATCHES_ROOT" != . && "$PATCHES_ROOT" != /* && "$PATCHES_ROOT" != *..* ]] || return 0
+    [[ -d "${MAGENTO_ROOT}/${PATCHES_ROOT}" ]] || return 0
+    while IFS= read -r vendor; do
+        if folder_is_empty "$vendor"; then
+            printf '%s\n' "$vendor"
+            continue
+        fi
+        while IFS= read -r package; do
+            folder_is_empty "$package" && printf '%s\n' "$package"
+        done < <(cd "$MAGENTO_ROOT" && find "$vendor" -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort)
+    done < <(cd "$MAGENTO_ROOT" && find "$PATCHES_ROOT" -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort)
+    return 0
+}
+
+remove_empty_patch_folders() {
+    local folder
+    while IFS= read -r folder; do
+        if [[ -z "$folder" ]] || ! folder_is_empty "$folder"; then
+            continue
+        fi
+        rm -rf -- "${MAGENTO_ROOT:?}/${folder}"
+        printf 'removed  %s/ (empty folder)\n' "$folder"
+    done < <(empty_patch_folders)
+}
+
 docker_problem() {
     jq -nc --arg path "$1" --args '{path: $path, details: $ARGS.positional}' -- "${@:2}"
 }

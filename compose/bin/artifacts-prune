@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/artifacts.sh
+source "${SCRIPT_DIR}/../lib/artifacts.sh"
+
+usage() {
+    cat <<'USAGE'
+Usage: bin/artifacts-prune [--check]
+
+Remove the archives in the Composer artifact folders that no locked package
+comes from, such as old versions after an update, and then the empty folders
+in the artifact folders. Archives of packages that are required in composer.json
+but not yet locked are kept.
+
+  --check     Only report the archives and folders to remove, and exit 1 if
+              there are any.
+  -h, --help  Show this help.
+USAGE
+}
+
+CHECK_ONLY=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --check)
+            CHECK_ONLY=1
+            ;;
+        *)
+            usage >&2
+            fail "Unknown argument: $1"
+            ;;
+    esac
+    shift
+done
+
+load_artifacts
+[[ -f "$COMPOSER_LOCK" ]] || fail "Composer lock file not found: $COMPOSER_LOCK"
+if [[ ! -s "$ARTIFACT_FOLDERS" ]]; then
+    printf 'No artifact repositories in composer.json.\n'
+    exit 0
+fi
+scan_artifacts
+artifacts_report
+
+UNUSED="${TEMP_DIRECTORY}/unused"
+jq -r '.[] | select(.status == "unused") | [.path, .details[0]] | @tsv' "$ARTIFACTS_REPORT" > "$UNUSED"
+
+if [[ $CHECK_ONLY -eq 1 ]]; then
+    while IFS=$'\t' read -r path reason; do
+        printf 'remove  %s (%s)\n' "$path" "$reason"
+    done < "$UNUSED"
+    while IFS= read -r folder; do
+        [[ -z "$folder" ]] || printf 'empty   %s/\n' "$folder"
+    done < <(empty_artifact_folders)
+    if [[ ! -s "$UNUSED" && -z "$(empty_artifact_folders)" ]]; then
+        printf 'No unused archives.\n'
+        exit 0
+    fi
+    exit 1
+fi
+
+while IFS=$'\t' read -r path reason; do
+    rm -f -- "$(host_path "$path")"
+    printf 'removed  %s (%s)\n' "$path" "$reason"
+done < "$UNUSED"
+while IFS= read -r folder; do
+    [[ -n "$folder" ]] || continue
+    rm -rf -- "${MAGENTO_ROOT:?}/${folder}"
+    printf 'removed  %s/ (empty folder)\n' "$folder"
+done < <(empty_artifact_folders)
+if [[ ! -s "$UNUSED" ]]; then
+    printf 'No unused archives.\n'
+fi

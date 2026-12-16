@@ -1,0 +1,423 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/artifacts.sh
+source "${SCRIPT_DIR}/../lib/artifacts.sh"
+# shellcheck source=../lib/env.sh
+source "${SCRIPT_DIR}/../lib/env.sh"
+
+usage() {
+    cat <<'USAGE'
+Usage: bin/artifacts-create [options] <target>...
+
+Pack installed Composer packages or app/code modules into Composer artifacts,
+saved as <folder>/<vendor>/<vendor>-<package>-<version>.zip, where <folder> is
+the first artifact repository in composer.json, or lib/artifacts. Composer
+patches are reverted in the archives, the installed code is not changed. An
+archive that already exists is kept.
+
+Targets:
+  amasty                  every installed package of a Composer vendor
+  amasty/module-shopby    one installed package
+  app/code                every app/code module, except the vendors to keep
+  app/code/Vendor         every module of an app/code vendor
+  app/code/Vendor/Module  one app/code module
+
+A module without composer.json gets one, named vendor/module-name after
+Vendor_ModuleName, with the setup_version of module.xml or 1.0.0.
+
+Options:
+  --keep <Vendor>  Leave out an app/code vendor, such as your own code. Can be
+                   repeated. Also read from ARTIFACTS_KEEP_APP_CODE, a list
+                   separated by spaces, in env/local/artifacts.env.
+  --move           For app/code modules: add the artifact folder to
+                   composer.json, require the packages and remove the modules
+                   from app/code. The containers must be running.
+  --force          Replace archives that already exist.
+  --dry-run        Only show what would be done.
+  -h, --help       Show this help.
+USAGE
+}
+
+TARGETS=()
+KEEP=()
+MOVE=0
+FORCE=0
+DRY_RUN=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --keep)
+            [[ $# -gt 1 ]] || fail "--keep needs a vendor"
+            KEEP+=("$2")
+            shift
+            ;;
+        --keep=*)
+            KEEP+=("${1#--keep=}")
+            ;;
+        --move)
+            MOVE=1
+            ;;
+        --force)
+            FORCE=1
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            ;;
+        -*)
+            usage >&2
+            fail "Unknown argument: $1"
+            ;;
+        *)
+            TARGETS+=("${1%/}")
+            ;;
+    esac
+    shift
+done
+[[ ${#TARGETS[@]} -gt 0 ]] || {
+    usage >&2
+    exit 1
+}
+
+require_command jq
+require_command zip
+require_command git
+find_magento_root
+if has_patches; then
+    load_patches
+fi
+load_artifacts
+if [[ -z "${ENTRIES:-}" ]]; then
+    ENTRIES="${TEMP_DIRECTORY}/entries.json"
+    printf '[]\n' > "$ENTRIES"
+fi
+ARTIFACTS_KEEP_APP_CODE=""
+load_env artifacts
+for vendor in $ARTIFACTS_KEEP_APP_CODE; do
+    KEEP+=("$vendor")
+done
+
+FOLDER="$(default_artifact_folder)"
+ROOT_NAME="$(jq -r '.name // empty' "$COMPOSER_JSON")"
+LOCKED="${TEMP_DIRECTORY}/locked.json"
+if [[ -f "$COMPOSER_LOCK" ]]; then
+    jq '[(.packages // []) + (."packages-dev" // []) | .[]
+        | {name, version, type: (.type // "library"), url: (.dist.url // "")}]' "$COMPOSER_LOCK" > "$LOCKED"
+else
+    printf '[]\n' > "$LOCKED"
+fi
+PLAN="${TEMP_DIRECTORY}/plan"
+: > "$PLAN"
+
+note() {
+    printf '  %-8s %s\n' "$1" "$2"
+}
+
+is_kept() {
+    local vendor
+    for vendor in ${KEEP[@]+"${KEEP[@]}"}; do
+        [[ "$vendor" == "$1" ]] && return 0
+    done
+    return 1
+}
+
+locked_field() {
+    jq -r --arg name "$1" --arg field "$2" 'first(.[] | select(.name == $name) | .[$field]) // empty' "$LOCKED"
+}
+
+in_artifact_folder() {
+    local url="$1"
+    local folder
+    while IFS= read -r folder; do
+        [[ "$url" == "$folder/"* ]] && return 0
+    done < "$ARTIFACT_FOLDERS"
+    return 1
+}
+
+plan_package() {
+    local name="$1"
+    local directory="vendor/$1"
+    local version
+    local url
+
+    version="$(locked_field "$name" version)"
+    if [[ -z "$version" ]]; then
+        note skip "$name: not in composer.lock"
+        return
+    fi
+    if [[ -L "${MAGENTO_ROOT}/${directory}" ]]; then
+        note skip "$name: linked from a path repository"
+        return
+    fi
+    if [[ ! -f "${MAGENTO_ROOT}/${directory}/composer.json" ]]; then
+        note skip "$name: not installed in $directory/"
+        return
+    fi
+    if [[ "$(locked_field "$name" type)" == metapackage ]]; then
+        note skip "$name: a metapackage has no files"
+        return
+    fi
+    # shellcheck disable=SC2016
+    url="$(patches_jq '$value | clean_path' -rn --arg value "$(locked_field "$name" url)")"
+    if [[ -n "$url" ]] && in_artifact_folder "$url" && [[ -f "$(host_path "$url")" ]]; then
+        note skip "$name: already installed from $url"
+        return
+    fi
+    printf 'vendor\t%s\t%s\t%s\n' "$directory" "$name" "$version" >> "$PLAN"
+}
+
+module_package_name() {
+    local vendor="$1"
+    local module="$2"
+    printf '%s/module-%s\n' "$(printf '%s' "$vendor" | tr '[:upper:]' '[:lower:]')" \
+        "$(printf '%s' "$module" | sed -E 's/([A-Z]+)([A-Z][a-z])/\1-\2/g; s/([a-z0-9])([A-Z])/\1-\2/g' | tr '[:upper:]' '[:lower:]')"
+}
+
+module_patch() {
+    local directory="$1"
+    local path
+    [[ -n "$ROOT_NAME" ]] || return 1
+    while IFS= read -r path; do
+        if [[ -f "$(host_path "$path")" ]] && grep -qF "${directory}/" "$(host_path "$path")"; then
+            printf '%s\n' "$path"
+            return 0
+        fi
+    done < <(jq -r --arg root "$ROOT_NAME" '.[] | select(.package == $root and .kind == "local") | .clean' "$ENTRIES")
+    return 1
+}
+
+plan_module() {
+    local directory="$1"
+    local vendor
+    local module
+    local name=""
+    local version=""
+    local patch
+    local host_directory="${MAGENTO_ROOT}/${directory}"
+
+    vendor="$(basename "$(dirname "$directory")")"
+    module="$(basename "$directory")"
+    if [[ ! -f "${host_directory}/registration.php" ]]; then
+        note skip "$directory: no registration.php"
+        return
+    fi
+    if [[ -f "${host_directory}/composer.json" ]]; then
+        jq -e 'type == "object"' "${host_directory}/composer.json" >/dev/null 2>&1 \
+            || fail "Invalid JSON: ${directory}/composer.json"
+        name="$(jq -r '.name // empty' "${host_directory}/composer.json")"
+        version="$(jq -r '.version // empty' "${host_directory}/composer.json")"
+    fi
+    [[ -n "$name" ]] || name="$(module_package_name "$vendor" "$module")"
+    name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
+    if [[ -z "$version" && -f "${host_directory}/etc/module.xml" ]]; then
+        version="$(sed -n 's/.*setup_version="\([^"]*\)".*/\1/p' "${host_directory}/etc/module.xml" | head -n 1)"
+    fi
+    [[ -n "$version" ]] || version="1.0.0"
+    if [[ -n "$(locked_field "$name" version)" ]]; then
+        note skip "$directory: $name is already installed with Composer"
+        return
+    fi
+    if patch="$(module_patch "$directory")"; then
+        note skip "$directory: changed by the Composer patch $patch"
+        return
+    fi
+    printf 'app-code\t%s\t%s\t%s\n' "$directory" "$name" "$version" >> "$PLAN"
+}
+
+plan_modules() {
+    local parent="$1"
+    local skip_kept="$2"
+    local directory
+    while IFS= read -r directory; do
+        if [[ "$skip_kept" == 1 ]] && is_kept "$(basename "$(dirname "$directory")")"; then
+            continue
+        fi
+        plan_module "$directory"
+    done < <(cd "$MAGENTO_ROOT" && find "$parent" -mindepth "$3" -maxdepth "$3" -type d | LC_ALL=C sort)
+}
+
+for target in "${TARGETS[@]}"; do
+    case "$target" in
+        app/code)
+            [[ -d "${MAGENTO_ROOT}/app/code" ]] || fail "app/code not found"
+            plan_modules app/code 1 2
+            ;;
+        app/code/*/*/*)
+            fail "Unknown target: $target"
+            ;;
+        app/code/*/*)
+            [[ -d "${MAGENTO_ROOT}/${target}" ]] || fail "Module not found: $target"
+            plan_module "$target"
+            ;;
+        app/code/*)
+            [[ -d "${MAGENTO_ROOT}/${target}" ]] || fail "Vendor not found: $target"
+            plan_modules "$target" 0 1
+            ;;
+        */*/*)
+            fail "Unknown target: $target"
+            ;;
+        */*)
+            [[ -f "$COMPOSER_LOCK" ]] || fail "Composer lock file not found: $COMPOSER_LOCK"
+            plan_package "$target"
+            ;;
+        *)
+            [[ -f "$COMPOSER_LOCK" ]] || fail "Composer lock file not found: $COMPOSER_LOCK"
+            [[ -d "${MAGENTO_ROOT}/vendor/${target}" ]] || fail "Vendor not found: vendor/${target}"
+            while IFS= read -r name; do
+                plan_package "$name"
+            done < <(jq -r --arg prefix "${target}/" '.[] | select(.name | startswith($prefix)) | .name' "$LOCKED" | LC_ALL=C sort)
+            ;;
+    esac
+done
+
+if [[ ! -s "$PLAN" ]]; then
+    printf 'Nothing to pack.\n'
+    exit 0
+fi
+
+revert_patch() {
+    local directory="$1"
+    local patch_file="$2"
+    local level
+
+    for level in 1 0 2 4; do
+        if (cd "$directory" && GIT_CEILING_DIRECTORIES="$TEMP_DIRECTORY" git apply -R -p"$level" "$patch_file" 2>/dev/null); then
+            return 0
+        fi
+    done
+    return 1
+}
+
+prepare_composer_json() {
+    local kind="$1"
+    local file="$2"
+    local name="$3"
+    local version="$4"
+    local namespace="$5"
+    local next="${TEMP_DIRECTORY}/composer.next.json"
+
+    [[ -f "$file" ]] || printf '{}\n' > "$file"
+    jq --indent 4 --arg kind "$kind" --arg name "$name" --arg version "$version" --arg namespace "$namespace" '
+        .name = (.name // $name)
+        | if $kind == "app-code" then
+            .description = (.description // ($namespace | sub("\\\\$"; "") | gsub("\\\\"; "_")))
+            | .type = (.type // "magento2-module")
+            | .autoload = (.autoload // {files: ["registration.php"], "psr-4": {($namespace): ""}})
+          else . end
+        | .version = $version
+    ' "$file" > "$next" || fail "Could not update composer.json for $name"
+    cat "$next" > "$file"
+}
+
+CREATED=()
+APP_CODE=()
+while IFS=$'\t' read -r kind directory name version; do
+    target="${FOLDER}/${name%%/*}/$(artifact_file_name "$name" "$version")"
+    if [[ "$kind" == app-code ]]; then
+        APP_CODE+=("${directory}"$'\t'"${name}:${version}")
+    fi
+    if [[ -e "$(host_path "$target")" && $FORCE -eq 0 ]]; then
+        note exists "$target ($name $version)"
+        continue
+    fi
+    if [[ $DRY_RUN -eq 1 ]]; then
+        note create "$target (from $directory/)"
+        continue
+    fi
+
+    clean_dir="${TEMP_DIRECTORY}/package"
+    rm -rf "$clean_dir"
+    cp -Rp "${MAGENTO_ROOT}/${directory}" "$clean_dir"
+    rm -rf "${clean_dir}/.git"
+    if [[ "$kind" == vendor ]]; then
+        while IFS= read -r path; do
+            patch_file="$(host_path "$path")"
+            [[ -f "$patch_file" ]] || fail "Patch file not found: ${path}"
+            revert_patch "$clean_dir" "$patch_file" || fail "Cannot revert ${path} in ${name}. Check it with bin/patches-check"
+            note revert "$path"
+        done < <(jq -r --arg package "$name" '[.[] | select(.package == $package) | .clean] | reverse[]' "$ENTRIES")
+    fi
+    vendor_dir="$(basename "$(dirname "$directory")")"
+    prepare_composer_json "$kind" "${clean_dir}/composer.json" "$name" "$version" \
+        "${vendor_dir}\\$(basename "$directory")\\"
+
+    archive="${TEMP_DIRECTORY}/archive.zip"
+    rm -f "$archive"
+    (cd "$clean_dir" && zip -r -q -X "$archive" . -x "PATCHES.txt" "*.DS_Store")
+    packed="$(archive_composer_json "$archive")" || fail "Could not read the new archive of $name"
+    [[ "$(jq -r '"\(.name) \(.version)"' <<< "$packed")" == "$name $version" ]] \
+        || fail "The new archive of $name has another name or version"
+    mkdir -p "$(dirname "$(host_path "$target")")"
+    mv -f "$archive" "$(host_path "$target")"
+    note create "$target"
+    CREATED+=("$name")
+done < "$PLAN"
+
+printf '\n'
+if [[ $DRY_RUN -eq 1 ]]; then
+    printf 'Dry run, nothing was changed.\n'
+else
+    printf 'Created %s archive(s) in %s/\n' "${#CREATED[@]}" "$FOLDER"
+fi
+
+if ! grep -qxF "$FOLDER" "$ARTIFACT_FOLDERS"; then
+    ADD_REPOSITORY="$(jq -nc --arg url "$FOLDER" '{type: "artifact", url: $url}')"
+fi
+
+if [[ $MOVE -eq 0 || ${#APP_CODE[@]} -eq 0 ]]; then
+    if [[ ${#APP_CODE[@]} -gt 0 ]]; then
+        printf 'Run again with --move to install the app/code modules from the archives.\n'
+    fi
+    if [[ -n "${ADD_REPOSITORY:-}" ]]; then
+        printf "Add the artifact folder to Composer: bin/composer config repositories.artifacts '%s'\n" "$ADD_REPOSITORY"
+    fi
+    if grep -q '^vendor' "$PLAN"; then
+        printf 'Composer installs a package from the archives once its own repository no longer offers that\n'
+        printf 'version, or once the artifact repository comes first in composer.json. Then run:\n'
+        printf '  bin/composer update %s\n' "$(awk -F '\t' '$1 == "vendor" { print $3 }' "$PLAN" | paste -sd ' ' -)"
+    fi
+    exit 0
+fi
+
+REQUIRES=()
+for entry in "${APP_CODE[@]}"; do
+    REQUIRES+=("${entry#*$'\t'}")
+done
+
+if [[ $DRY_RUN -eq 1 ]]; then
+    printf 'With --move this would run:\n'
+    if [[ -n "${ADD_REPOSITORY:-}" ]]; then
+        printf "  bin/composer config repositories.artifacts '%s'\n" "$ADD_REPOSITORY"
+    fi
+    printf '  bin/composer require --no-update %s\n' "${REQUIRES[*]}"
+    for entry in "${APP_CODE[@]}"; do
+        printf '  remove %s/\n' "${entry%%$'\t'*}"
+    done
+    exit 0
+fi
+
+if load_container_mounts > "${TEMP_DIRECTORY}/move-problems"; then
+    printf '%s\napp/code\n' "$FOLDER" | check_container_paths >> "${TEMP_DIRECTORY}/move-problems"
+fi
+if [[ -s "${TEMP_DIRECTORY}/move-problems" ]]; then
+    jq -r '.path + ": " + (.details | join(", "))' "${TEMP_DIRECTORY}/move-problems" >&2
+    fail "Composer in the container must see ${FOLDER} and app/code, nothing was moved"
+fi
+
+cd "$PROJECT_ROOT"
+if [[ -n "${ADD_REPOSITORY:-}" ]]; then
+    bin/clinotty composer config repositories.artifacts "$ADD_REPOSITORY" </dev/null
+fi
+bin/clinotty composer require --no-update "${REQUIRES[@]}" </dev/null
+for entry in "${APP_CODE[@]}"; do
+    directory="${entry%%$'\t'*}"
+    rm -rf -- "${MAGENTO_ROOT:?}/${directory}"
+    rmdir "${MAGENTO_ROOT}/$(dirname "$directory")" 2>/dev/null || true
+    note removed "$directory/"
+done
+printf 'Run bin/composer update %s, then bin/magento setup:upgrade.\n' \
+    "$(printf '%s\n' "${REQUIRES[@]%%:*}" | paste -sd ' ' -)"

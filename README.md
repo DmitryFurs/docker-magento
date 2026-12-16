@@ -442,6 +442,9 @@ bin/detect-versions
 ## Custom CLI Commands
 
 - `bin/analyse`: Run `phpstan analyse` within the container to statically analyse code, passing in directory to analyse. Ex. `bin/analyse app/code`
+- `bin/artifacts-check`: Check the Composer artifact folders, every archive in them and the locked packages that come from them: invalid or unreadable archives, archives not at `<folder>/<vendor>/<vendor>-<package>-<version>.zip` or with another version in the file name, locked archives that are missing or changed, unused archives and folders not linked to the container. Changes nothing. See [Composer Artifacts](#composer-artifacts).
+- `bin/artifacts-create`: Pack installed packages or app/code modules into Composer artifacts, without the Composer patches. Pass a Composer vendor, a package, `app/code`, `app/code/Vendor` or `app/code/Vendor/Module`. Ex. `bin/artifacts-create amasty` or `bin/artifacts-create --move app/code --keep MyCompany`
+- `bin/artifacts-prune`: Remove the Composer artifacts that no locked package comes from, such as old versions after an update, and empty folders in the artifact folders. Pass `--check` to only report.
 - `bin/bash`: Drop into the bash prompt of your Docker container. The `phpfpm` container should be mainly used to access the filesystem within Docker.
 - `bin/blackfire`: Disable or enable Blackfire. Accepts argument `disable`, `enable`, or `status`. Ex. `bin/blackfire enable`
 - `bin/browse`: Open the store in your browser, optionally at a path. Asks which domain to open if the store has several. Ex. `bin/browse`, `bin/browse admin` or `bin/browse shop.magento.test`
@@ -543,7 +546,6 @@ bin/detect-versions
 - `bin/test/unit-xdebug`: Run unit tests with Xdebug. Ex. `bin/test/unit-xdebug my-dir`
 - `bin/update`: Update your project to the most recent version of `docker-magento`, pulling from the repo/branch configured in `env/docker-magento.env`. See `bin/check-update` to find out whether there is anything to pull.
 - `bin/upgrade-patch-helper`: Upgrade Composer packages and report which of your overrides and patches need a check, using [this tool](https://github.com/idhlagency/ampersand-magento2-upgrade-patch-helper). If the update fails, `composer.json`, `composer.lock` and `vendor` are restored. Run `bin/upgrade-patch-helper-cleanup` when you are done. Ex. `bin/upgrade-patch-helper --latest amasty` or `bin/upgrade-patch-helper --all`
-- `bin/vendor-to-artifact`: Convert the installed packages of a vendor to zip artifacts in `src/lib/artifacts/<vendor>/`, without the Composer patches. Ex. `bin/vendor-to-artifact amasty`
 - `bin/xdebug`: _Deprecated._ Xdebug now runs in a dedicated `phpfpm-xdebug` container and is triggered by the `XDEBUG_SESSION` cookie — no toggle script is needed. See the Xdebug sections below for setup.
 
 ## Misc Info
@@ -695,6 +697,39 @@ services:
 If a link is missing or wrong, `bin/patches-check` prints the line to add. Run `bin/restart` afterwards. This check needs Docker Compose V2.
 
 Keep patches outside of `lib/artifacts`, as Composer scans artifact folders for packages.
+
+### Composer Artifacts
+
+Packages without a Composer repository you can reach, such as extensions bought as zip files, are installed from an [artifact repository](https://getcomposer.org/doc/05-repositories.md#artifact): a folder of archives that Composer scans, subfolders included.
+
+```json
+"repositories": {
+    "artifacts": {
+        "type": "artifact",
+        "url": "lib/artifacts"
+    }
+}
+```
+
+Composer reads the package name and version from the `composer.json` in each archive, not from the file name, and stops on any archive without a version. Keep one archive per version at `lib/artifacts/<vendor>/<vendor>-<package>-<version>.zip`, and link the folder to the container in `compose.override.yaml`:
+
+```yaml
+- ./src/lib/artifacts:/var/www/html/lib/artifacts:cached
+```
+
+```
+# Pack installed packages, or app/code modules, into archives
+bin/artifacts-create amasty
+bin/artifacts-create --move app/code --keep MyCompany
+
+# Report invalid, misplaced, missing, changed and unused archives
+bin/artifacts-check
+
+# After an update: remove the archives of versions no longer locked
+bin/artifacts-prune
+```
+
+`bin/artifacts-create` reverts the Composer patches in the archives and writes the locked version into their `composer.json`. An app/code module without `composer.json` gets one, named after the module (`Vendor_ModuleName` becomes `vendor/module-module-name`), with the `setup_version` of `module.xml` or `1.0.0`. With `--move` it also adds the artifact folder to `composer.json`, requires the packages and removes the modules from `app/code`; run `bin/composer update` with the listed packages afterwards. List your own app/code vendors to keep in `ARTIFACTS_KEEP_APP_CODE` in `env/local/artifacts.env`, separated by spaces, or pass `--keep`.
 
 ### Email / Mailcatcher
 

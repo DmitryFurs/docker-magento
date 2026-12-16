@@ -20,6 +20,9 @@ help:
 	@echo "$(call yellow,Use the following CLI commands:)"
 	@echo "$(call red,===============================)"
 	@echo "$(call format,analyse,'Run \`phpstan analyse\` within the container to statically analyse code$(comma) passing in directory to analyse.')"
+	@echo "$(call format,artifacts-check,'Report invalid$(comma) misplaced$(comma) changed$(comma) missing and unused Composer artifacts.')"
+	@echo "$(call format,artifacts-create,'Pack installed vendor packages or app/code modules into Composer artifacts$(comma) without the Composer patches.')"
+	@echo "$(call format,artifacts-prune,'Remove Composer artifacts that no locked package uses$(comma) and empty folders.')"
 	@echo "$(call format,bash,'Drop into the bash prompt of your Docker container.')"
 	@echo "$(call format,blackfire,'Disable or enable Blackfire. Accepts argument \`disable\`$(comma) \`enable\`$(comma) or \`status\`.')"
 	@echo "$(call format,browse,'Open the store in your browser.')"
@@ -118,12 +121,20 @@ help:
 	@echo "$(call format,stopall,'Stop all docker running containers.')"
 	@echo "$(call format,test,'Run unit tests for a specific path.')"
 	@echo "$(call format,update,'Update your project to the latest version of docker-magento.')"
-	@echo "$(call format,vendor-to-artifact,'Convert installed vendor packages to local zip artifacts$(comma) without the Composer patches.')"
 	@echo "$(call format,xdebug,'Deprecated. Xdebug now runs in a dedicated phpfpm-xdebug container$(comma) triggered by the XDEBUG_SESSION cookie. See README.')"
 
 
 analyse:
 	@./bin/analyse $(call args)
+
+artifacts-check:
+	@./bin/artifacts-check $(call args)
+
+artifacts-create:
+	@./bin/artifacts-create $(call args)
+
+artifacts-prune:
+	@./bin/artifacts-prune $(call args)
 
 bash:
 	@./usr/bin/env bash
@@ -400,9 +411,6 @@ stopall:
 	
 update:
 	@./bin/update
-
-vendor-to-artifact:
-	@./bin/vendor-to-artifact $(call args)
 
 xdebug:
 	@./bin/xdebug $(call args)

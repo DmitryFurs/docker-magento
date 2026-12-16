@@ -225,25 +225,28 @@ docker_problem() {
     jq -nc --arg path "$1" --args '{path: $path, details: $ARGS.positional}' -- "${@:2}"
 }
 
-find_docker_problems() {
+load_container_mounts() {
     local config="${TEMP_DIRECTORY}/docker-config.json"
-    local mounts="${TEMP_DIRECTORY}/docker-mounts"
+
+    CONTAINER_MOUNTS="${TEMP_DIRECTORY}/docker-mounts"
+    [[ -x "${PROJECT_ROOT}/bin/docker-compose" && "$MAGENTO_ROOT" == "${PROJECT_ROOT}"* ]] || return 1
+    docker compose version >/dev/null 2>&1 || return 1
+    if ! (cd "$PROJECT_ROOT" && bin/docker-compose config --format json) > "$config" 2> "${TEMP_DIRECTORY}/docker-error"; then
+        docker_problem "compose.yaml" "cannot be read: $(grep . "${TEMP_DIRECTORY}/docker-error" | tail -n 1)"
+        return 1
+    fi
+    jq -r --arg service "$COMPOSER_SERVICE" '.services[$service].volumes // []
+        | sort_by(-(.target | length))[] | [.type, .source // "-", .target] | @tsv' "$config" > "$CONTAINER_MOUNTS"
+    [[ -s "$CONTAINER_MOUNTS" ]]
+}
+
+check_container_paths() {
     local path
     local host_file
     local link
     local type
     local source
     local target
-
-    [[ -x "${PROJECT_ROOT}/bin/docker-compose" && "$MAGENTO_ROOT" == "${PROJECT_ROOT}"* ]] || return 0
-    docker compose version >/dev/null 2>&1 || return 0
-    if ! (cd "$PROJECT_ROOT" && bin/docker-compose config --format json) > "$config" 2> "${TEMP_DIRECTORY}/docker-error"; then
-        docker_problem "compose.yaml" "cannot be read: $(grep . "${TEMP_DIRECTORY}/docker-error" | tail -n 1)"
-        return 0
-    fi
-    jq -r --arg service "$COMPOSER_SERVICE" '.services[$service].volumes // []
-        | sort_by(-(.target | length))[] | [.type, .source // "-", .target] | @tsv' "$config" > "$mounts"
-    [[ -s "$mounts" ]] || return 0
 
     while IFS= read -r path; do
         host_file="$(host_path "$path")"
@@ -262,8 +265,17 @@ find_docker_problems() {
                 fi
             fi
             break
-        done < "$mounts"
-    done < <(
+        done < "$CONTAINER_MOUNTS"
+    done
+}
+
+find_docker_problems() {
+    local type
+    local source
+    local target
+
+    load_container_mounts || return 0
+    check_container_paths < <(
         printf 'composer.json\ncomposer.lock\n'
         if [[ $PATCHES_INLINE -eq 0 && "$PATCHES_SOURCE" != /* ]]; then
             printf '%s\n' "$PATCHES_SOURCE"
@@ -278,7 +290,7 @@ find_docker_problems() {
             docker_problem "${target#"${CONTAINER_ROOT}/"}" "linked to a path that does not exist: ${source#"${PROJECT_ROOT}/"}" \
                 "remove or correct it in compose.override.yaml or compose.dev.yaml"
         fi
-    done < "$mounts"
+    done < "$CONTAINER_MOUNTS"
 }
 
 list_root_patches() {

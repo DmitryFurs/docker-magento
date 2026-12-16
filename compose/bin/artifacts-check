@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/artifacts.sh
+source "${SCRIPT_DIR}/../lib/artifacts.sh"
+
+usage() {
+    cat <<'USAGE'
+Usage: bin/artifacts-check [--all]
+
+Check the Composer artifact folders (repositories of type artifact in
+composer.json), every archive in them and the locked packages that come from
+them. Changes nothing in the project.
+
+Archives are expected in <folder>/<vendor>/<vendor>-<package>-<version>.zip,
+with the name and version of their own composer.json.
+
+  --all       Also list the archives without problems.
+  -h, --help  Show this help.
+
+Needs a person (exit 1):
+  no-folder      the artifact folder does not exist
+  docker         the artifact folder is not linked to the container
+  invalid        composer.json in the archive has no name or no version
+  bad-extension  upper-case extension, which Composer does not accept
+  unreadable     no composer.json found, Composer skips the archive
+  wrong-version  the version in the file name is not the package version
+  missing        locked from an archive that does not exist
+  changed        the archive is not the one in composer.lock
+  not-locked     required in composer.json, but not in composer.lock
+Obsolete, removed by bin/artifacts-prune (exit 1):
+  unused         no locked package comes from this archive
+Warnings (exit 0):
+  misplaced      not at <folder>/<vendor>/<vendor>-<package>-<version>.zip
+  nested         an artifact folder inside another one
+USAGE
+}
+
+SHOW_ALL=false
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --all)
+            SHOW_ALL=true
+            ;;
+        *)
+            usage >&2
+            fail "Unknown argument: $1"
+            ;;
+    esac
+    shift
+done
+
+load_artifacts
+if [[ ! -s "$ARTIFACT_FOLDERS" ]]; then
+    printf 'No artifact repositories in composer.json.\n'
+    exit 0
+fi
+scan_artifacts
+artifacts_report
+[[ -f "$COMPOSER_LOCK" ]] || warn "composer.lock not found, so the locked packages were not checked"
+
+printf 'Artifacts: %s in %s\n' "$(jq 'length' "$ARCHIVES")" "$(paste -sd ' ' "$ARTIFACT_FOLDERS" | sed 's#\([^ ]*\)#\1/#g')"
+jq -r '
+    ["no-folder", "docker", "invalid", "bad-extension", "unreadable", "wrong-version", "missing", "changed", "not-locked",
+        "unused", "misplaced", "nested"] as $order
+    | sort_by([(.status as $status | $order | index($status)), .path])[]
+    | (.status + "              ")[0:15] + .path,
+        (.details[] | "               " + .)
+' "$ARTIFACTS_REPORT"
+if [[ "$SHOW_ALL" == true ]]; then
+    jq -r --slurpfile report "$ARTIFACTS_REPORT" '
+        ($report[0] | map(.path)) as $reported
+        | .[] | select(.file | IN($reported[]) | not) | "ok             " + .file
+    ' "$ARCHIVES"
+fi
+jq -r '"Problems: \(length)" + (group_by(.status) | map(", \(.[0].status): \(length)") | join(""))' "$ARTIFACTS_REPORT"
+
+has_status() {
+    jq -e --arg statuses "$1" 'any(.[]; .status | IN($statuses | split(" ")[]))' "$ARTIFACTS_REPORT" >/dev/null
+}
+
+if has_status "unused"; then
+    printf 'Run bin/artifacts-prune to remove the unused archives.\n'
+fi
+if has_status "docker"; then
+    printf 'After changing the volumes, run bin/restart.\n'
+fi
+if has_status "no-folder docker invalid bad-extension unreadable wrong-version missing changed not-locked unused"; then
+    exit 1
+fi

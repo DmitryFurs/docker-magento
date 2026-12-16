@@ -12,20 +12,26 @@ BACKUP_PATH="/tmp/upgrade-patch-helper-backup"
 
 usage() {
     cat <<'EOF'
-Usage: bin/upgrade-patch-helper [--latest] [--keep spec ...] [package[:constraint] | vendor | vendor/* ...]
+Usage: bin/upgrade-patch-helper [--latest] [--with-deps] [--keep spec ...] [package[:constraint] | vendor | vendor/* ...]
        bin/upgrade-patch-helper --all
 
 Without packages the script asks for them interactively.
 
+Only the given packages are updated (a vendor or pattern also covers its indirect
+packages, e.g. amasty/base); every other package stays at its locked version.
+
   --all               update all packages (composer update -W), same as '*'
   --latest            upgrade packages without an explicit constraint to the latest stable
                       version and pin them in composer.json as ^MAJOR.MINOR
+  --with-deps, -w     also update dependencies of the given packages that are not root
+                      requirements (composer update -w): use it when the new versions
+                      need newer third-party packages
   vendor              expands to every direct requirement vendor/* from composer.lock
   vendor/pattern*     expands the pattern against direct requirements from composer.lock
   package:constraint  require the package with the given constraint ("latest" is allowed)
-  --keep spec[,spec]  keep locked packages at their current versions, even when -w would
-                      update them; spec is a vendor, vendor/pattern* or exact package name;
-                      comma-separated and/or repeatable
+  --keep spec[,spec]  keep locked packages at their current versions, even when --with-deps
+                      or --all would update them; spec is a vendor, vendor/pattern* or exact
+                      package name; comma-separated and/or repeatable
   -h, --help          show this help
 
 If the update fails, composer.json, composer.lock and vendor are restored.
@@ -34,8 +40,8 @@ Examples:
   bin/upgrade-patch-helper amasty
   bin/upgrade-patch-helper --latest amasty
   bin/upgrade-patch-helper amasty/module-gdpr:^3.0 amasty/label
-  bin/upgrade-patch-helper --latest --keep hyva-themes,mollie amasty
-  bin/upgrade-patch-helper --latest --keep hyva-themes --keep mollie/magento2,twig/twig amasty
+  bin/upgrade-patch-helper --latest --with-deps --keep hyva-themes,mollie amasty
+  bin/upgrade-patch-helper --latest -w --keep hyva-themes --keep mollie/magento2,twig/twig amasty
 EOF
 }
 
@@ -73,8 +79,46 @@ step() {
     echo ""
 }
 
+warn_mixed_sources() {
+    bin/clinotty php -- "$@" <<'PHP' | tr -d '\r'
+<?php
+$lock = json_decode((string)file_get_contents('composer.lock'), true) ?: [];
+$sources = [];
+$repositories = [];
+foreach (array_merge($lock['packages'] ?? [], $lock['packages-dev'] ?? []) as $package) {
+    $vendor = strstr($package['name'], '/', true);
+    if (!in_array($vendor, array_slice($argv, 1), true)) {
+        continue;
+    }
+    $url = $package['dist']['url'] ?? $package['source']['url'] ?? '';
+    $host = parse_url($url, PHP_URL_HOST);
+    $source = $host ?: ($url !== '' ? 'artifact folder ' . dirname($url) : 'unknown source');
+    $sources[$vendor][$source][] = $package['name'];
+    if ($host && !preg_match('/(^|\.)(github\.com|gitlab\.com|bitbucket\.org)$/', $host)) {
+        $repositories[$vendor][$host] = true;
+    }
+}
+foreach ($sources as $vendor => $groups) {
+    if (count($repositories[$vendor] ?? []) < 2) {
+        continue;
+    }
+    uasort($groups, static fn(array $a, array $b): int => count($b) <=> count($a));
+    echo PHP_EOL, "Warning: the locked {$vendor}/* packages come from more than one repository:", PHP_EOL;
+    foreach ($groups as $source => $names) {
+        $shown = array_slice($names, 0, 5);
+        $more = count($names) > 5 ? sprintf(' and %d more', count($names) - 5) : '';
+        printf('  %-28s %d: %s%s%s', $source, count($names), implode(', ', $shown), $more, PHP_EOL);
+    }
+    echo "Composer takes a package only from the first repository in composer.json that has it,", PHP_EOL;
+    echo "so newer versions in a later repository stay invisible. To take {$vendor}/* from one", PHP_EOL;
+    echo "repository, add \"exclude\": [\"{$vendor}/*\"] to the other ones.", PHP_EOL;
+}
+PHP
+}
+
 latest_default=0
 update_all=0
+with_deps=0
 upgrading=0
 blocking_flag=()
 args=()
@@ -82,6 +126,7 @@ keep_specs=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --latest) latest_default=1 ;;
+        --with-deps|-w) with_deps=1 ;;
         --all|'*') update_all=1 ;;
         --keep)
             [[ $# -lt 2 ]] && { echo "--keep needs a value" >&2; exit 1; }
@@ -110,6 +155,9 @@ restore() {
     bin/clinotty bash -c "pkill -f 'composer update'; for i in 1 2 3 4 5; do pgrep -f 'composer update' >/dev/null || break; sleep 1; done" || true
     if bin/clinotty bash -c "set -e; cat $BACKUP_PATH/composer.json > composer.json; cat $BACKUP_PATH/composer.lock > composer.lock; if [ -d vendor_orig ]; then rm -rf vendor; mv vendor_orig vendor; fi; rm -rf $BACKUP_PATH"; then
         echo "Restored. Nothing was upgraded."
+        if [[ $update_all -eq 0 && $with_deps -eq 0 ]]; then
+            echo "If the new versions need newer dependencies, rerun with --with-deps (and --keep to hold packages back)."
+        fi
     else
         echo "Could not restore. The originals are in the container: $BACKUP_PATH and /var/www/html/vendor_orig" >&2
     fi
@@ -242,6 +290,11 @@ fi
 if [[ ${#packages[@]} -gt 0 ]]; then
     echo "Packages to upgrade (${#packages[@]}):"
     printf '  %s\n' "${packages[@]}"
+    target_vendors=()
+    while read -r vendor; do
+        target_vendors+=("$vendor")
+    done < <(printf '%s\n' "${update_targets[@]%%/*}" | sort -u)
+    warn_mixed_sources "${target_vendors[@]}"
 fi
 
 if [[ ${#keep_specs[@]} -gt 0 ]]; then
@@ -250,8 +303,14 @@ if [[ ${#keep_specs[@]} -gt 0 ]]; then
     collect_kept
 fi
 
-if composer_supports_no_blocking; then
-    blocking_flag=(--no-blocking)
+blocking_option="$(composer_no_blocking)"
+if [[ -n "$blocking_option" ]]; then
+    blocking_flag=("$blocking_option")
+fi
+
+deps_flag=()
+if [[ $with_deps -eq 1 ]]; then
+    deps_flag=(-w)
 fi
 
 bin/clinotty bash -c "rm -rf $BACKUP_PATH && mkdir -p $BACKUP_PATH && cp composer.json composer.lock $BACKUP_PATH/"
@@ -271,7 +330,7 @@ step "Step 4: Running composer update"
 if [[ $update_all -eq 1 ]]; then
     bin/clinotty composer update ${keep_with[@]+"${keep_with[@]}"} -W ${blocking_flag[@]+"${blocking_flag[@]}"}
 else
-    bin/clinotty composer update "${update_targets[@]}" ${keep_with[@]+"${keep_with[@]}"} -w ${blocking_flag[@]+"${blocking_flag[@]}"}
+    bin/clinotty composer update "${update_targets[@]}" ${keep_with[@]+"${keep_with[@]}"} ${deps_flag[@]+"${deps_flag[@]}"} ${blocking_flag[@]+"${blocking_flag[@]}"}
 fi
 
 if [[ ${#pins[@]} -gt 0 ]]; then

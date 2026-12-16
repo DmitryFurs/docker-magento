@@ -278,23 +278,24 @@ if [ $UPDATE_STATUS -ne 0 ] && grep -q 'not loaded, because' "$UPDATE_LOG"; then
     BLOCKED="$(blocked_packages)"
     printf '\nComposer blocked the update: composer.json allows no version without security\n' >&2
     printf 'advisories for: %s\n' "${BLOCKED:-see the messages above}" >&2
-    if ! composer_supports_no_blocking "$COMPOSER_VERSION"; then
-        printf 'Update Composer to 2.11 or newer (bin/composer-update), then run bin/composer-audit again.\n' >&2
+    BLOCKING_OPTION="$(composer_no_blocking)"
+    if [ -z "$BLOCKING_OPTION" ]; then
+        printf 'Update Composer to 2.9 or newer (bin/composer-update), then run bin/composer-audit again.\n' >&2
         exit $UPDATE_STATUS
     fi
-    printf 'With --no-blocking, Composer installs the newest allowed versions and still\n' >&2
+    printf 'With %s, Composer installs the newest allowed versions and still\n' "$BLOCKING_OPTION" >&2
     printf 'reports the advisories that remain.\n' >&2
     if [ $ASSUME_YES -eq 0 ] && [ $DRY_RUN -eq 0 ]; then
         printf '\n'
-        read -r -p "Retry with --no-blocking? [y/N] " CONFIRMATION
+        read -r -p "Retry with ${BLOCKING_OPTION}? [y/N] " CONFIRMATION
         case "$CONFIRMATION" in
             [Yy]|[Yy][Ee][Ss]) ;;
             *) printf 'Aborted.\n'; exit $UPDATE_STATUS ;;
         esac
     fi
-    printf '\nRetrying with --no-blocking...\n\n'
+    printf '\nRetrying with %s...\n\n' "$BLOCKING_OPTION"
     UPDATE_STATUS=0
-    run_update --no-blocking || UPDATE_STATUS=$?
+    run_update "$BLOCKING_OPTION" || UPDATE_STATUS=$?
 fi
 
 if [ $UPDATE_STATUS -ne 0 ]; then

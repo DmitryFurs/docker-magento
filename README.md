@@ -499,11 +499,11 @@ bin/detect-versions
 - `bin/node`: Run the node binary. Ex. `bin/node --version`
 - `bin/npm`: Run the npm binary. Ex. `bin/npm install`
 - `bin/patches`: Maintain the project's Composer patches: fix paths, drop obsolete patches, move them to `<root>/<vendor>/<module>/`, sort the list, then report what still needs attention. Pass `--check` to only report. See [Composer Patches](#composer-patches).
-- `bin/patches-check`: Test the Composer patches against the clean code of the locked package versions, and report broken, shifted, misplaced, obsolete and unlinked patches. Changes nothing. Pass `--all` to also list the patches that apply exactly.
+- `bin/patches-check`: Test the Composer patches against the clean code of the locked package versions, and report broken, shifted, misplaced, obsolete and unlinked patches, and patches whose line endings differ from their files. Changes nothing. Pass `--all` to also list the patches that apply exactly.
 - `bin/patches-fix-paths`: Rewrite patches that add files to package-relative paths, so `cweagans/composer-patches` doesn't leave stray copies of those files. Accepts optional files or directories. Ex. `bin/patches-fix-paths --check`
 - `bin/patches-organize`: Move the Composer patches to `<root>/<vendor>/<module>/` and update their paths. Pass a directory to change the root folder. Ex. `bin/patches-organize patches`
 - `bin/patches-prune`: Drop Composer patches that are already part of the package, have no effect, or belong to a package that is no longer installed, and remove empty folders in the patches folder. Pass `--check` to only report.
-- `bin/patches-refresh`: Update the line numbers and context of patches that apply with an offset or fuzz. Ex. `bin/patches-refresh --check`
+- `bin/patches-refresh`: Update the line numbers and context of patches that apply with an offset or fuzz, and give LF patches of CRLF files (or the other way round) the line endings of their files. Ex. `bin/patches-refresh --check`
 - `bin/patches-sort`: Sort the Composer list of patches by package. Pass `--check` to only report.
 - `bin/patches-split`: Split a Magento patch into one patch per Composer package, and register them in Composer. Ex. `bin/patches-split ~/Downloads/magento.patch`
 - `bin/phpcbf`: Auto-fix PHP_CodeSniffer errors with Magento2 options. Ex. `bin/phpcbf <path-to-extension>`
@@ -668,7 +668,7 @@ bin/patches-split ~/Downloads/magento.patch
 # After upgrading packages: drop obsolete patches, then report broken and shifted ones
 bin/patches
 
-# Update the line numbers of shifted patches
+# Update the line numbers and line endings of the patches
 bin/patches-refresh
 
 # Reinstall the affected packages
@@ -697,6 +697,12 @@ services:
 If a link is missing or wrong, `bin/patches-check` prints the line to add. Run `bin/restart` afterwards. This check needs Docker Compose V2.
 
 Keep patches outside of `lib/artifacts`, as Composer scans artifact folders for packages.
+
+Some packages ship files with CRLF line endings. A patch for such a file must keep the CR in its lines, or it does not apply: `bin/patches-check` reports it as `line-endings`, and `bin/patches-refresh` fixes it. Git removes these CRs on commit when `core.autocrlf` is `true` or `input`, or when a `text` attribute is set, so `bin/patches-check` also warns about this. Keep the patches as they are with this line in `.gitattributes`:
+
+```
+*.patch -text
+```
 
 ### Composer Artifacts
 

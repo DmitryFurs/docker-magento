@@ -293,6 +293,43 @@ find_docker_problems() {
     done < "$CONTAINER_MOUNTS"
 }
 
+git_strips_carriage_returns() {
+    local directory
+    local text
+    local autocrlf
+
+    directory="$(dirname "$1")"
+    git -C "$directory" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+    text="$(git -C "$directory" check-attr text -- "$(basename "$1")" | awk -F ': ' '{print $NF}')"
+    case "$text" in
+        set|auto)
+            return 0
+            ;;
+        unspecified)
+            autocrlf="$(git -C "$directory" config core.autocrlf || true)"
+            [[ "$autocrlf" == "true" || "$autocrlf" == "input" ]]
+            return
+            ;;
+    esac
+    return 1
+}
+
+find_line_ending_problems() {
+    local path
+    local file
+
+    command -v git >/dev/null 2>&1 || return 0
+    while IFS= read -r path; do
+        file="$(host_path "$path")"
+        [[ -f "$file" ]] || continue
+        LC_ALL=C grep -q $'\r' "$file" || continue
+        if git_strips_carriage_returns "$file"; then
+            docker_problem "$path" "has CRLF lines, but git turns them into LF on commit and the patch stops applying" \
+                "add to .gitattributes: *.patch -text"
+        fi
+    done < <(jq -r '[.[] | select(.kind == "local") | .clean] | unique[]' "$ENTRIES")
+}
+
 list_root_patches() {
     if [[ -d "${MAGENTO_ROOT}/${PATCHES_ROOT}" ]]; then
         (cd "$MAGENTO_ROOT" && find "$PATCHES_ROOT" -type f \( -name '*.patch' -o -name '*.diff' \) | LC_ALL=C sort)

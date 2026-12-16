@@ -21,6 +21,7 @@ Needs a person (exit 1):
   partial       some files are already changed upstream, others are not
   missing       registered, but the patch file does not exist
   wrong-module  registered for one package, but made for another
+  line-endings  applies only with the line endings of the files, see bin/patches-refresh
   config        composer-exit-on-patch-failure is not true
   docker        the patches or their list are not linked to the container
 Obsolete, dropped by bin/patches-prune (exit 1):
@@ -33,6 +34,7 @@ Warnings (exit 0):
   shifted       applies, but with a line offset or fuzz, see bin/patches-refresh
   unregistered  patch file in the root folder that is not registered
   container     the container has other copies of the patch files than the host
+  git-eol       has CRLF lines, which git turns into LF on commit
   remote        patch URL, not tested
 USAGE
 }
@@ -65,6 +67,8 @@ run_patches_engine "$TESTED"
 list_root_patches > "$UNREGISTERED"
 DOCKER_PROBLEMS="${TEMP_DIRECTORY}/docker-problems"
 find_docker_problems > "$DOCKER_PROBLEMS"
+GIT_PROBLEMS="${TEMP_DIRECTORY}/git-problems"
+find_line_ending_problems > "$GIT_PROBLEMS"
 
 # shellcheck disable=SC2016
 patches_jq '
@@ -77,6 +81,7 @@ patches_jq '
             "run bin/composer config --json extra." + $setting + " true"
         ]) end]
     + [$docker[] | problem("docker"; .path; .details)]
+    + [$git[] | problem("git-eol"; .path; .details)]
     + $tested
     + ([$tested[] | select(.status == "missing") | .clean] as $missing
         | [$entries[0][] | select(.clean | IN($missing[]) | not)
@@ -92,13 +97,13 @@ patches_jq '
     + [$files | split("\n")[] | select(. != "") | select(IN($registered[]) | not)
         | problem("unregistered"; .; ["not listed in " + $source])]
 ' --slurpfile entries "$ENTRIES" --slurpfile composer "$COMPOSER_JSON" --rawfile files "$UNREGISTERED" \
-    --slurpfile docker "$DOCKER_PROBLEMS" \
+    --slurpfile docker "$DOCKER_PROBLEMS" --slurpfile git "$GIT_PROBLEMS" \
     --arg setting "$EXIT_ON_FAILURE_SETTING" --arg root "$PATCHES_ROOT" --arg source "$PATCHES_SOURCE" \
     "$TESTED" > "$REPORT"
 
 jq -r --argjson showAll "$SHOW_ALL" '
-    ["config", "docker", "wrong-module", "broken", "partial", "missing", "merged", "no-effect", "orphan", "bad-folder", "misplaced",
-        "shifted", "unregistered", "container", "remote", "ok"] as $order
+    ["config", "docker", "wrong-module", "broken", "partial", "line-endings", "missing", "merged", "no-effect", "orphan",
+        "bad-folder", "misplaced", "shifted", "git-eol", "unregistered", "container", "remote", "ok"] as $order
     | sort_by(.status as $status | $order | index($status))[]
     | select($showAll or .status != "ok")
     | (.status + "             ")[0:13] + (if .status == "container" then .path else .clean end),
@@ -121,14 +126,17 @@ if jq -e --arg root "$PATCHES_ROOT" 'any(.[]; .status == "bad-folder" and (.clea
     "$REPORT" >/dev/null; then
     printf 'Run bin/patches-organize %s to move the patches to a better root folder.\n' "$DEFAULT_PATCHES_ROOT"
 fi
-if has_status "shifted"; then
-    printf 'Run bin/patches-refresh to update the line numbers of the shifted patches.\n'
+if has_status "shifted line-endings"; then
+    printf 'Run bin/patches-refresh to update the line numbers and line endings of the patches.\n'
+fi
+if has_status "git-eol"; then
+    printf 'Add the .gitattributes line before you commit the patches.\n'
 fi
 if has_status "docker"; then
     printf 'After changing the volumes, run bin/restart.\n'
 elif has_status "container"; then
     printf 'Composer runs in the container, which has other copies of these files: run bin/restart.\n'
 fi
-if has_status "config docker wrong-module broken partial missing merged no-effect orphan"; then
+if has_status "config docker wrong-module broken partial line-endings missing merged no-effect orphan"; then
     exit 1
 fi

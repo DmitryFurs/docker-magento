@@ -19,7 +19,7 @@ composer.json. The steps, in this order:
   -h, --help  Show this help.
 
 To add a Magento patch, run bin/patches-split PATCH_FILE first.
-To update shifted patches, run bin/patches-refresh.
+To update shifted patches or their line endings, run bin/patches-refresh.
 USAGE
 }
 

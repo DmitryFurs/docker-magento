@@ -9,12 +9,14 @@ usage() {
     cat <<'USAGE'
 Usage: bin/patches-refresh [--check] [PATCH_FILE ...]
 
-Update the line numbers and context of shifted Composer patches, so they apply
-exactly to the locked package versions. A patch is written only if the new one
-applies without offset or fuzz and gives the same code as the old one.
+Update the line numbers, context and line endings of Composer patches, so they
+apply exactly to the locked package versions. A shifted patch is written only if
+the new one applies without offset or fuzz and gives the same code as the old one.
+A patch whose lines end in LF while its files use CRLF, or the other way round,
+gets the line endings of its files.
 
-  --check     Only report the shifted patches and exit 1 if there are any.
-  PATCH_FILE  Patch path as registered in Composer. Default: every shifted patch.
+  --check     Only report the patches to refresh and exit 1 if there are any.
+  PATCH_FILE  Patch path as registered in Composer. Default: every patch to refresh.
   -h, --help  Show this help.
 USAGE
 }
@@ -67,12 +69,15 @@ while IFS=$'\t' read -r path content; do
         printf '%s' "$content" | base64 -d > "$NEXT_PATCH"
         cat "$NEXT_PATCH" > "${MAGENTO_ROOT}/${path}"
         printf 'refreshed  %s\n' "$path"
+        if LC_ALL=C grep -q $'\r' "$NEXT_PATCH" && git_strips_carriage_returns "${MAGENTO_ROOT}/${path}"; then
+            printf '           has CRLF lines, which git turns into LF on commit: add to .gitattributes: *.patch -text\n'
+        fi
     fi
 done < <(jq -r '.[] | select(has("refreshed"))
     | [.clean, if .kind == "local" then .refreshed // "-" else "-" end] | @tsv' "$REPORT")
 
 if [[ $shifted -eq 0 ]]; then
-    printf 'No shifted patches.\n'
+    printf 'No patches to refresh.\n'
     exit 0
 fi
 [[ $CHECK_ONLY -eq 0 && $failed -eq 0 ]] || exit 1

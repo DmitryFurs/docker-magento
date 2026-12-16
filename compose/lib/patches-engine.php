@@ -224,6 +224,14 @@ final class PatchesEngine
             return [$this->status('merged', ['already applied by an earlier patch in the list']), $state];
         }
 
+        [$converted, $endings] = $exact ? [null, []] : $this->matchLineEndings($state, $patchFile);
+        if ($converted !== null) {
+            $tested = $this->testConverted($state, $converted, $endings, $levels);
+            if ($tested) {
+                return $tested;
+            }
+        }
+
         $applied = $this->apply($state, $patchFile, $levels, false, null);
         if (!$exact) {
             [$present, $failing] = $this->testSections($state, $patchFile, $levels);
@@ -239,7 +247,7 @@ final class PatchesEngine
                 foreach ($failing as $name => $messages) {
                     $details[] = $name . ($messages ? ': ' . implode('; ', $messages) : '');
                 }
-                return [$this->status('broken', $details), $state];
+                return [$this->status('broken', [...$details, ...$endings]), $state];
             }
         }
         if (!$applied) {
@@ -266,6 +274,144 @@ final class PatchesEngine
                 + $refreshed,
             $applied['directory'],
         ];
+    }
+
+    private function testConverted(string $state, string $content, array $endings, array $levels): ?array
+    {
+        $convertedFile = $this->nextPath('line-endings') . '.patch';
+        file_put_contents($convertedFile, $content);
+        [$result, $next] = $this->testPatch($state, $convertedFile, $levels);
+        if ($result['status'] === 'merged') {
+            return [$this->status('merged', ['already in the package or in an earlier patch, apart from line endings']), $next];
+        }
+        if ($result['status'] === 'no-effect') {
+            return [$result, $next];
+        }
+        if (!in_array($result['status'], ['ok', 'shifted'], true)) {
+            return null;
+        }
+
+        $details = $endings;
+        $details[] = 'the patch applies once its line endings match the files: run bin/patches-refresh';
+        if ($result['status'] === 'shifted') {
+            array_push($details, ...$result['details']);
+        }
+        $refreshed = $this->refresh ? ['refreshed' => $result['refreshed'] ?? base64_encode($content)] : [];
+
+        return [$this->status('line-endings', $details) + $refreshed, $next];
+    }
+
+    private function matchLineEndings(string $state, string $patchFile): array
+    {
+        $content = (string)file_get_contents($patchFile);
+        $sections = $this->parsePatch($patchFile)['sections'];
+        $converted = substr($content, 0, strlen($content) - strlen(implode('', array_column($sections, 'content'))));
+        $details = [];
+        foreach ($sections as $section) {
+            $target = $section['hunks'] ? $this->findStagedFile($state, $section['old']) : null;
+            if ($target === null) {
+                $converted .= $section['content'];
+                continue;
+            }
+            $endings = $this->readLineEndings((string)file_get_contents($target));
+            [$sectionContent, $patchKind] = $this->convertSection($section['content'], $endings);
+            if ($sectionContent !== $section['content']) {
+                $details[] = sprintf(
+                    '%s: the file has %s line endings, the patch %s',
+                    $section['name'],
+                    $endings['kind'],
+                    $patchKind
+                );
+            }
+            $converted .= $sectionContent;
+        }
+
+        return $converted === $content ? [null, []] : [$converted, $details];
+    }
+
+    private function findStagedFile(string $state, ?string $path): ?string
+    {
+        if ($path === null) {
+            return null;
+        }
+        $parts = explode('/', $path);
+        foreach ([0, 1, 2, 4] as $level) {
+            $relativePath = implode('/', array_slice($parts, $level));
+            if ($relativePath !== '' && !in_array('..', $parts, true) && is_file($state . '/' . $relativePath)) {
+                return $state . '/' . $relativePath;
+            }
+        }
+
+        return null;
+    }
+
+    private function readLineEndings(string $text): array
+    {
+        $lines = [];
+        $crlf = 0;
+        $lf = 0;
+        preg_match_all('/([^\n]*)\n/', $text, $matches);
+        foreach ($matches[1] as $line) {
+            $hasCr = str_ends_with($line, "\r");
+            $lines[$hasCr ? substr($line, 0, -1) : $line][$hasCr ? "\r\n" : "\n"] = true;
+            $hasCr ? $crlf++ : $lf++;
+        }
+
+        return [
+            'lines' => $lines,
+            'default' => $crlf > $lf ? "\r\n" : "\n",
+            'kind' => $this->describeLineEndings($crlf, $lf),
+        ];
+    }
+
+    private function describeLineEndings(int $crlf, int $lf): string
+    {
+        return match (true) {
+            $crlf > 0 && $lf > 0 => 'mixed',
+            $crlf > 0 => 'CRLF',
+            default => 'LF',
+        };
+    }
+
+    private function convertSection(string $content, array $endings): array
+    {
+        $lines = preg_split('/(?<=\n)/', $content, -1, PREG_SPLIT_NO_EMPTY);
+        $oldLeft = 0;
+        $newLeft = 0;
+        $last = $endings['default'];
+        $crlf = 0;
+        $lf = 0;
+        foreach ($lines as $index => $line) {
+            if ($oldLeft <= 0 && $newLeft <= 0) {
+                if (preg_match(self::HUNK_PATTERN, $line, $matches, PREG_UNMATCHED_AS_NULL)) {
+                    $oldLeft = (int)($matches[1] ?? 1);
+                    $newLeft = (int)($matches[2] ?? 1);
+                    $last = $endings['default'];
+                }
+                continue;
+            }
+            $marker = $line[0];
+            if ($marker === '\\') {
+                continue;
+            }
+            $oldLeft -= $marker !== '+' ? 1 : 0;
+            $newLeft -= $marker !== '-' ? 1 : 0;
+            if (!str_ends_with($line, "\n") || str_starts_with($lines[$index + 1] ?? '', '\\')) {
+                continue;
+            }
+
+            $text = substr($line, 0, -1);
+            $hasCr = str_ends_with($text, "\r");
+            $text = $hasCr ? substr($text, 0, -1) : $text;
+            $hasCr ? $crlf++ : $lf++;
+            if ($marker !== '+') {
+                $known = $endings['lines'][in_array($marker, [' ', '-'], true) ? substr($text, 1) : ''] ?? [];
+                $last = count($known) === 1 ? (string)array_key_first($known) : $endings['default'];
+            }
+            $lines[$index] = $text . $last;
+        }
+
+        return [implode('', $lines), $this->describeLineEndings($crlf, $lf)];
     }
 
     private function refreshPatch(string $before, string $after, string $patchFile, array $levels): ?string

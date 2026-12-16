@@ -80,7 +80,7 @@ help:
 	@echo "$(call format,patches-fix-paths,'Fix the paths of Composer patches that add files.')"
 	@echo "$(call format,patches-organize,'Move Composer patches to <root>/<vendor>/<module>/ and update their paths.')"
 	@echo "$(call format,patches-prune,'Drop Composer patches that are merged upstream$(comma) have no effect or have no package.')"
-	@echo "$(call format,patches-refresh,'Update the line numbers and context of shifted Composer patches.')"
+	@echo "$(call format,patches-refresh,'Update the line numbers, context and line endings of Composer patches.')"
 	@echo "$(call format,patches-sort,'Sort the Composer list of patches by package.')"
 	@echo "$(call format,patches-split,'Split a Magento patch by Composer package and register the parts.')"
 	@echo "$(call format,phpcbf,'Auto-fix PHP_CodeSniffer errors with Magento2 options.')"

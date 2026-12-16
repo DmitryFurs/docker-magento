@@ -51,14 +51,27 @@ function runBin(name, argv = [], { stdin = null, timeout = DEFAULT_TIMEOUT } = {
     }, timeout);
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
+    let settled = false;
     child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       resolve({ code: -1, stdout, stderr: stderr + `\n[spawn error] ${err.message}` });
     });
-    child.on('close', (code) => {
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       if (timedOut) stderr += `\n[timed out after ${timeout}ms — process killed]`;
       resolve({ code: code === null ? -1 : code, stdout, stderr });
+    };
+    child.on('close', finish);
+    child.on('exit', (code) => {
+      setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(code);
+      }, 1000);
     });
     if (stdin != null) child.stdin.write(stdin);
     child.stdin.end();

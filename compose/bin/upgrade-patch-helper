@@ -368,7 +368,7 @@ step "Step 7: Running analysis"
 bin/rootnotty bash -c "cd $UPGRADE_HELPER_PATH && php bin/patch-helper.php analyse /var/www/html/ | tee /var/www/html/patch-helper-output.txt"
 
 step "Step 8: Generating classmap"
-bin/clinotty composer dump-autoload --classmap-authoritative
+bin/clinotty composer dump-autoload --optimize
 bin/clinotty php -r "
 \$classmap = require 'vendor/composer/autoload_classmap.php';
 \$projectRoot = rtrim(getcwd(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
@@ -383,6 +383,7 @@ if (file_put_contents('classmap.json', \$json) === false) {
     throw new RuntimeException('Unable to write classmap.json');
 }
 "
+bin/clinotty composer dump-autoload
 
 step "Step 9: Copying results to host"
 rm -rf src/vendor src/vendor_orig

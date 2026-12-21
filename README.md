@@ -37,11 +37,11 @@ View Dockerfiles for the latest tags:
   - [`1.28`, `1.28-0`](images/nginx/1.28)
   - [`1.30`, `1.30-0`](images/nginx/1.30)
 - [markoshust/magento-php (Docker Hub)](https://hub.docker.com/r/markoshust/magento-php/)
-  - [`8.2-fpm`, `8.2-fpm-11`](images/php/8.2) · [`8.2-fpm-xdebug`, `8.2-fpm-xdebug-11`](images/php/8.2)
-  - [`8.3-fpm`, `8.3-fpm-9`](images/php/8.3) · [`8.3-fpm-xdebug`, `8.3-fpm-xdebug-9`](images/php/8.3)
-  - [`8.4-fpm`, `8.4-fpm-4`](images/php/8.4) · [`8.4-fpm-xdebug`, `8.4-fpm-xdebug-4`](images/php/8.4)
-  - [`8.5-fpm`, `8.5-fpm-2`](images/php/8.5) · [`8.5-fpm-xdebug`, `8.5-fpm-xdebug-2`](images/php/8.5)
-  - [`8.6-fpm`, `8.6-fpm-1`](images/php/8.6) · [`8.6-fpm-xdebug`, `8.6-fpm-xdebug-1`](images/php/8.6)
+  - [`8.2-fpm`, `8.2-fpm-12`](images/php/8.2) · [`8.2-fpm-xdebug`, `8.2-fpm-xdebug-12`](images/php/8.2)
+  - [`8.3-fpm`, `8.3-fpm-10`](images/php/8.3) · [`8.3-fpm-xdebug`, `8.3-fpm-xdebug-10`](images/php/8.3)
+  - [`8.4-fpm`, `8.4-fpm-5`](images/php/8.4) · [`8.4-fpm-xdebug`, `8.4-fpm-xdebug-5`](images/php/8.4)
+  - [`8.5-fpm`, `8.5-fpm-3`](images/php/8.5) · [`8.5-fpm-xdebug`, `8.5-fpm-xdebug-3`](images/php/8.5)
+  - [`8.6-fpm`, `8.6-fpm-2`](images/php/8.6) · [`8.6-fpm-xdebug`, `8.6-fpm-xdebug-2`](images/php/8.6)
     - PHP 8.6 is for early testing only: no Magento or Mage-OS release supports it yet, so `bin/detect-versions` never selects it. It is a thread-safe (ZTS) build, does not include swoole, and uses pre-release builds of Xdebug (3.6.0alpha1), phpredis (6.4.0RC2), imagick and SPX. To try it, set the `phpfpm` and `phpfpm-xdebug` images in `compose.override.yaml`.
 - [markoshust/magento-opensearch (Docker Hub)](https://hub.docker.com/r/markoshust/magento-opensearch/)
   - [`1.2`, `1.2-0`](images/opensearch/1.2)
@@ -224,10 +224,10 @@ mkdir -p ~/Sites/magento
 cd $_
 
 # Run this automated one-liner from the directory you want to install your project.
-curl -s https://raw.githubusercontent.com/DmitryFurs/docker-magento/custom/lib/onelinesetup | bash -s -- magento.test mageos 4.0.0
+curl -s https://raw.githubusercontent.com/DmitryFurs/docker-magento/custom/lib/onelinesetup | bash -s -- magento.test mageos 4.2.0
 ```
 
-The `magento.test` above defines the hostname to use, `mageos` is the edition (Mage-OS, the default), and `4.0.0` defines the version to install. Pass `community 2.4.9` (or another edition/version pair) instead to install Adobe Commerce / Magento Open Source. Note that since we need a write to `/etc/hosts` for DNS resolution, you will be prompted for your system password during setup.
+The `magento.test` above defines the hostname to use, `mageos` is the edition (Mage-OS, the default), and `4.2.0` defines the version to install. Pass `community 2.4.9` (or another edition/version pair) instead to install Adobe Commerce / Magento Open Source. Note that since we need a write to `/etc/hosts` for DNS resolution, you will be prompted for your system password during setup.
 
 After the one-liner above completes running, you should be able to access your site at `https://magento.test`.
 
@@ -254,8 +254,8 @@ cd $_
 curl -s https://raw.githubusercontent.com/DmitryFurs/docker-magento/custom/lib/template | bash
 
 # Download the version of Magento (or Mage-OS) you want to use with:
-bin/download mageos 4.0.0
-# You can also specify the edition (mageos, community, enterprise) and version (4.0.0, 2.4.9, etc.)
+bin/download mageos 4.2.0
+# You can also specify the edition (mageos, community, enterprise) and version (4.2.0, 2.4.9, etc.)
 # bin/download community 2.4.9
 # If no arguments are passed in, the edition defaults to "mageos"
 # If no version is specified, it defaults to the most recent version defined in `bin/download`
@@ -472,7 +472,7 @@ bin/detect-versions
 - `bin/docker-db-space`: Measure the database volumes of all projects with `scan` (slow with many volumes), check one with `inspect`, or shrink it with `reclaim`. **`reclaim` stops the project, dumps all databases, recreates the volume and restores the dump**; the backup is kept in `var/docker-db-space-backups` unless you add `--delete-backup`. Ex. `bin/docker-db-space inspect my-project`
 - `bin/docker-start`: Start the Docker application (either Orbstack or Docker Desktop)
 - `bin/docker-stats`: Display container name and container ID, status for CPU, memory usage(in MiB and %), and memory limit of currently-running Docker containers.
-- `bin/download`: Download a specific Magento/Mage-OS version from Composer to the container, with optional arguments of the type ("mageos" [default], "community", or "enterprise") and version ([default] is defined in `bin/download`). Ex. `bin/download` (Mage-OS 4.0.0) or `bin/download community 2.4.9`
+- `bin/download`: Download a specific Magento/Mage-OS version from Composer to the container, with optional arguments of the type ("mageos" [default], "community", or "enterprise") and version ([default] is defined in `bin/download`). Ex. `bin/download` (Mage-OS 4.2.0) or `bin/download community 2.4.9`
 - `bin/download-media`: Download one image from a store's `/media/` URL into `src/pub/media` and the container. For sites behind basic auth, run `bin/env-local download-media` and set `DOWNLOAD_MEDIA_BASIC_AUTH_USERNAME` and `DOWNLOAD_MEDIA_BASIC_AUTH_PASSWORD`. Ex. `bin/download-media https://magento.test/media/logo/default/logo.png`
 - `bin/ece-patches`: Run the Cloud Patches CLI. Ex: `bin/ece-patches apply`
 - `bin/ece-tools`: Run the ece-tools CLI of Adobe Commerce Cloud. Ex. `bin/ece-tools list`
@@ -1266,6 +1266,22 @@ curl --cookie "SPX_REPORT=full; SPX_ENABLED=1; SPX_SAMPLING_PERIOD=5000" https:/
 ```
 
 Additional information of how to work with SPX is available at https://www.youtube.com/watch?v=xk-JiBLsKfA
+
+### AI Coding Agents
+
+An optional `AGENTS.md` tells AI coding agents such as Claude Code, Cursor, Codex and GitHub Copilot to use the `bin/` helpers, and which commands to never run without asking (like `bin/removeall`). To use it, copy it to your project root:
+
+```bash
+cp -n template/AGENTS.md AGENTS.md
+```
+
+Claude Code reads `CLAUDE.md`, so import the file there:
+
+```bash
+echo '@AGENTS.md' >> CLAUDE.md
+```
+
+Add your own project notes to `AGENTS.md`. `bin/update` only updates the copy in `template/`, so your changes are kept.
 
 ## Known Issues
 

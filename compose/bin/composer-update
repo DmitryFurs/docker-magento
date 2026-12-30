@@ -3,12 +3,18 @@
 echo "Current Composer version:"
 bin/composer --version || echo "Composer is not installed"
 
-echo "Downloading composer.phar, just a moment..."
-
 # shellcheck source=../lib/env.sh
 . "$(dirname "$0")/../lib/env.sh"
 load_env composer
 
+LATEST_CHECKSUM="$(bin/clinotty curl -fsS "https://getcomposer.org/download/${COMPOSER_VERSION}/composer.phar.sha256sum" | awk '{print $1}')"
+INSTALLED_CHECKSUM="$(bin/clinotty shasum -a 256 /usr/local/bin/composer 2>/dev/null | awk '{print $1}')"
+if [ -n "$LATEST_CHECKSUM" ] && [ "$LATEST_CHECKSUM" = "$INSTALLED_CHECKSUM" ]; then
+  echo "Composer is already up to date (${COMPOSER_VERSION}), nothing to do."
+  exit 0
+fi
+
+echo "Downloading composer.phar, just a moment..."
 bin/clinotty curl -fsS -O "https://getcomposer.org/download/${COMPOSER_VERSION}/composer.phar"
 bin/clinotty curl -fsS -O "https://getcomposer.org/download/${COMPOSER_VERSION}/composer.phar.sha256sum"
 if ! bin/clinotty shasum -a 256 -c composer.phar.sha256sum; then
